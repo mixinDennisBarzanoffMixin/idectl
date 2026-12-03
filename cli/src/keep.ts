@@ -28,9 +28,14 @@ export async function keep(id: string, endpoints: () => Promise<Endpoint[]>) {
   find(id)
   const project = start(id)
   for (;;) {
-    if (!(await endpoints()).some((item) => item.id === id)) {
-      const result = await command([cfg.cli, "open", project, "--ide", id], root, 60_000).then((out) => out, (err: unknown) => String(err))
-      process.stdout.write(`${new Date().toISOString()} open ${id}: ${result.slice(0, 200)}\n`)
+    try {
+      if (!(await endpoints()).some((item) => item.id === id)) {
+        const result = await command([cfg.cli, "open", project, "--ide", id], root, 60_000).then((out) => out, (err: unknown) => String(err))
+        process.stdout.write(`${new Date().toISOString()} open ${id}: ${result.slice(0, 200)}\n`)
+      }
+    } catch (err) {
+      // Exiting this supervisor makes systemd kill the IDE during a slow startup.
+      process.stderr.write(`${new Date().toISOString()} discover ${id}: ${String(err).slice(0, 200)}\n`)
     }
     await Bun.sleep(10_000)
   }
