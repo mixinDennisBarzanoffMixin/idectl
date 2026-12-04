@@ -43,6 +43,7 @@ export async function tab(endpoint: string, url: string) {
     if (!object(item)) throw new Error("Browser returned an invalid target")
     if (item.type !== "page") return false
     if (typeof item.url !== "string") throw new Error("Browser page has no URL")
+    if (!item.url) return false // Chromium briefly clears the URL during a reload.
     return true
   })
   const found = pages.filter((item) => typeof item.url === "string" && new URL(item.url).origin === origin)

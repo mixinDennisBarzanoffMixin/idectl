@@ -2,6 +2,9 @@ import fs from "node:fs"
 import path from "node:path"
 import { browsers } from "./discovery"
 import { native } from "./jetbrains"
+import { pause } from "./pause"
+import { vars } from "./service"
+import { owner as browserOwner } from "./browser-owner"
 import { cfg, needFrontend } from "./config"
 import { ides, root, object, command, attempt, sockets, owner, identity, probe, rpc, opened, record, content, rows, runs, field, preview, selection, stamp, quote } from "./core"
 import type { Endpoint, Json } from "./core"
@@ -185,6 +188,15 @@ export function debuggerClient(opts: Options) {
       if (live.length === 1) args.session_id = field(live[0], ["id", "sessionId"])
     }
     const result = content(await rpc(ide.port, "tools/call", { name, arguments: args }, timeout))
+    if (ide.id === "webstorm" && ["get_debug_session_status", "wait_for_pause"].includes(name) && object(result) && result.state === "paused" && result.name === cfg.frontend?.browser) {
+      const report = await attempt(async () => {
+        const browser = await launchedBrowser(ide)
+        const url = vars()[needFrontend().url]
+        if (!url) throw new Error("Browser URL is missing from the configured environment")
+        return pause(browser.endpoint, url, result)
+      })
+      return { ...result, browserPause: report }
+    }
     if (name === "evaluate_expression" && object(result) && object(result.result) && typeof result.result.value === "string" && result.result.value.startsWith("ERROR:")) {
       const error = result.result.value
       return { ...result, result: { ...result.result, error, hint: evaluation(error) } }
@@ -293,6 +305,11 @@ export function debuggerClient(opts: Options) {
 
   async function launch(ide: Endpoint, name: string) {
     await config(ide, name)
+    if (ide.id === "webstorm" && name === cfg.frontend?.browser) {
+      const target = project || opened(ide)
+      if (!target) throw new Error("Select a browser project before attaching")
+      await browserOwner(ide, target, name)
+    }
     const before = await sessions(ide)
     const result = await attempt(() => tool(ide, "start_debug_session", { configuration_name: name }, 60_000))
     if (result.ok) return result.value

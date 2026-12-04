@@ -243,6 +243,7 @@ export function checks(debug: ReturnType<typeof debuggerClient>, opts: { project
         "pausedReason",
         "currentLocation",
         "breakpointHit",
+        "browserPause",
         "totalStackDepth",
       ]
         .filter((key) => value[key] !== undefined && value[key] !== null)
