@@ -3,6 +3,7 @@ import os from "node:os"
 import path from "node:path"
 import { pathToFileURL } from "node:url"
 import { cfg, needFrontend } from "./config"
+import { sources } from "./sources"
 
 export function scope(cwd: string, target: string, home = os.homedir()) {
   const root = fs.realpathSync(cwd)
@@ -78,7 +79,7 @@ export function prepare(value: ReturnType<typeof scope>) {
     path.join(dir, "source.iml"),
     dart
       ? `<module type="WEB_MODULE" version="4"><component name="NewModuleRootManager"><content url="${xml(pathToFileURL(value.content).href)}"><excludePattern pattern=".dart_tool"/><excludePattern pattern="build"/><excludePattern pattern="node_modules"/>${excluded}</content><orderEntry type="sourceFolder" forTests="false"/><orderEntry type="library" name="Dart SDK" level="project"/><orderEntry type="library" name="Dart Packages" level="project"/></component></module>`
-      : `<module type="WEB_MODULE" version="4"><component name="NewModuleRootManager"><content url="${xml(pathToFileURL(value.content).href)}"><excludePattern pattern="node_modules"/><excludePattern pattern="target"/><excludePattern pattern="dist"/></content><orderEntry type="sourceFolder" forTests="false"/></component></module>`,
+      : `<module type="WEB_MODULE" version="4"><component name="NewModuleRootManager">${(value.ide === "webstorm" ? sources(value.root, value.component) : [value.content]).map((dir) => `<content url="${xml(pathToFileURL(dir).href)}"><excludePattern pattern="node_modules"/><excludePattern pattern="target"/><excludePattern pattern="dist"/></content>`).join("")}<orderEntry type="sourceFolder" forTests="false"/></component></module>`,
   )
   if (dart) {
     // The Dart plugin treats a project as Dart-enabled when its module depends on a project library named "Dart SDK".

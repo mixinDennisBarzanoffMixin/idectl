@@ -6,6 +6,7 @@ Commands below are written as `idectl`; use the project's `cli` entry from `idec
 
 `idectl open PATH` selects WebStorm, RustRover or Android Studio (a component with a `pubspec.yaml`) for the component, generates a small IDE project, and waits up to 20s; exit 2 means it is still starting. A Rust project indexes its whole Cargo workspace, so sibling crates are searchable.
 `open` installs the lifecycle plugin (built from this repository's `plugin/` with the installed RustRover) and the Debugger MCP plugin. The first build runs in the background: `wait plugin --ide rustrover --json`, then repeat `open`. An IDE already running with an older plugin must be closed before it can install. `plugin retry` retries a failed build after you fix the cause in its log. Automatic installation supports Linux and 263-series IDEs.
+WebStorm projects include linked `workspace:` dependencies transitively. Shared browser code must be a local project source for its sourcemaps and breakpoints to bind correctly; URL mappings alone are insufficient. Missing workspace links fail project generation and require installing the workspace dependencies.
 `doctor` checks the IDE, both MCP servers, the plugin, the selected project and the environment adapter. With several open projects it returns `selection_required` and the exact commands to choose one; `doctor --service NAME` selects a service's project.
 Shared run configurations in the checkout's `.run` are copied into the IDE project; `open` reloads them in an already-open project. They contain no environment values.
 

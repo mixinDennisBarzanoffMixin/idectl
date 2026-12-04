@@ -218,7 +218,7 @@ test("selects each runtime and points the small project at real source without c
     ]) {
       const component = path.join(root, name)
       fs.mkdirSync(path.join(component, "src"), { recursive: true })
-      fs.writeFileSync(path.join(component, manifest), "")
+      fs.writeFileSync(path.join(component, manifest), manifest === "package.json" ? "{}" : "")
       fs.writeFileSync(path.join(component, "src", file), "actual source")
       const value = scope(root, path.join(component, "src", file), dir)
       expect(value.ide).toBe(ide)
