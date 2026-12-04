@@ -533,8 +533,16 @@ export async function main() {
     } else if (action === "stack") print(await tool(ide, "get_stack_trace", { max_frames: 5, ...(await input(args)) }))
     else if (action === "source")
       print(await tool(ide, "get_source_context", { lines_before: 3, lines_after: 3, ...(await input(args)) }))
-    else if (action === "console")
-      print(await tool(ide, "get_console_output", { lines: 20, max_chars: 4000, ...(await input(args)) }))
+    else if (action === "console") {
+      const opts = { lines: 20, max_chars: 4000, ...(await input(args)) }
+      print(await tool(ide, "get_console_output", opts).catch((err: unknown) => {
+        // A terminal console (Bun under WebStorm) has no text API; the service's preload keeps a copy in the state directory.
+        const file = scope ? path.join(cfg.state, `${scope}.log`) : undefined
+        if (!file || !String(err).includes("not available as text") || !fs.existsSync(file)) throw err
+        const lines = fs.readFileSync(file, "utf8").replace(/\x1b\[[0-9;]*m/g, "").trimEnd().split("\n").slice(-Number(opts.lines)).join("\n")
+        return { service: scope, source: file, output: lines.slice(-Number(opts.max_chars)) }
+      }))
+    }
     else if (action === "threads") print(await tool(ide, "list_threads", await input(args)))
     else if (action === "frame") {
       const frame = Number(args.shift())
