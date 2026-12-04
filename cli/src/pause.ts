@@ -6,9 +6,9 @@ function describe(data: Json, location: Json, file: string, source: string, evid
   if (typeof location.lineNumber !== "number" || typeof location.columnNumber !== "number")
     throw new Error("Browser pause location is invalid")
   const line = source.split("\n")[location.lineNumber]
-  const statement = typeof line === "string" && /^debugger\b/.test(line.slice(location.columnNumber))
-  const reason = object(evidence.breakpointHit) ? "breakpoint"
-    : evidence.pausedReason === "exception" ? "exception"
+  const statement = typeof line === "string" && /^debugger(?=\s*(?:;|}|$))/.test(line.slice(location.columnNumber))
+  const reason = evidence.pausedReason === "exception" || object(evidence.breakpointHit) && evidence.breakpointHit.type === "exception" ? "exception"
+    : object(evidence.breakpointHit) ? "breakpoint"
     : statement ? "debugger_statement"
     : data.reason === "Break on start" ? "startup"
     : "unknown"

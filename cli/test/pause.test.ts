@@ -63,6 +63,7 @@ test.skipIf(!Bun.which("chromium"))("diagnoses a real debugger statement without
     const evidence = await pause(endpoint, url, { breakpointHit: { breakpointId: "ide-owned" } })
     expect(evidence.reason).toBe("breakpoint")
     expect(evidence.breakpoint).toBe("ide-owned")
+    expect((await pause(endpoint, url, { breakpointHit: { type: "exception", breakpointId: "exception-owned" } })).reason).toBe("exception")
     await control.send("Debugger.resume")
     await evaluation
     const completed = await control.send("Runtime.evaluate", { expression: "window.completed", returnByValue: true })
