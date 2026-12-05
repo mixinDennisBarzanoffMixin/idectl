@@ -217,7 +217,7 @@ export function kubernetes(opts: Kubernetes): Adapter {
   }
 
   async function get(kind: string, name: string) {
-    const value = parse(await command(["kubectl", "-n", ns, "get", kind, name, "-o", "json"], root, 3000))
+    const value = parse(await command(["kubectl", "-n", ns, "get", kind, name, "-o", "json"], root, 5000))
     if (!object(value)) throw new Error(`Kubernetes returned an invalid ${kind} ${name}`)
     const data = object(value.data) ? value.data : {}
     return Object.fromEntries(Object.entries(data).flatMap(([key, raw]) => typeof raw === "string"
