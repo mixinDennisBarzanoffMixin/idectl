@@ -11,7 +11,7 @@ export function kubernetes(opts: Kubernetes): Adapter {
   const root = cfg.root
 
   async function context() {
-    const value = (await command(["kubectl", "config", "current-context"], root, 1000)).trim()
+    const value = (await command(["kubectl", "config", "current-context"], root, 3000)).trim()
     if (!value) throw new Error("Select this machine's Kubernetes context before connecting")
     return value
   }
@@ -226,7 +226,7 @@ export function kubernetes(opts: Kubernetes): Adapter {
   }
 
   async function env(item: Service, dir: string) {
-    const deployment = await workload(item.workload, 3000)
+    const deployment = await workload(item.workload, 5000)
     if (!object(deployment.spec) || !object(deployment.spec.template) || !object(deployment.spec.template.spec) ||
         !Array.isArray(deployment.spec.template.spec.containers))
       throw new Error(`${item.workload} has invalid container configuration`)
