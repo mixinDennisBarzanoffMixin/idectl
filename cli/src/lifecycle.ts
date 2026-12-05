@@ -2,7 +2,7 @@ import fs from "node:fs"
 import path from "node:path"
 import { browsers } from "./discovery"
 import { scope, prepare, browser, address } from "./project"
-import { root, ides, object, command, attempt, launcher, sockets, owner, record, stamp, rows, field, projects, content } from "./core"
+import { root, ides, object, command, attempt, launcher, sockets, owner, record, stamp, rows, field, recorded, content } from "./core"
 import { jetbrains } from "./jetbrains"
 import type { Json, Endpoint } from "./core"
 import { settings } from "./setup"
@@ -89,9 +89,15 @@ export function lifecycle(ctx: Context) {
         const tools = await client.tools()
         if (!["idectl_open_windows", "idectl_trust_project", "idectl_reload_project"].every((name) => tools.some((item) => item.name === name)))
           throw new Error(`Install the current idectl JetBrains lifecycle plugin in ${ide.name} and reopen the IDE`)
-        const available = projects(live)
+        // IDE restarts invalidate recorded process IDs. Confirm a recorded project with the live IDE
+        // before using it as the context for application-wide tools; the new project is not open yet.
+        const available = await Promise.all(recorded(live).map(async (state) => {
+          const result = await attempt(() => client.call("get_run_configurations", { projectPath: state.project }, 5000))
+          return result.ok ? state.project : undefined
+        }))
         loaded.value = available.includes(cfg.project)
-        const target = available.includes(cfg.project) ? cfg.project : available[0] || cfg.project
+        const target = available.find((item) => item === cfg.project) || available.find((item) => item !== undefined)
+        if (!target) throw new Error(`${ide.name} has no verified recorded open project for project trust`)
         await client.call("idectl_open_windows", { projectPath: target })
         const result = content(await client.call("idectl_trust_project", { directory: cfg.project, projectPath: target }))
         if (!object(result) || result.trusted !== true) throw new Error("IDE did not trust the generated debugger project")
@@ -130,7 +136,9 @@ export function lifecycle(ctx: Context) {
     const fd = fs.openSync(log, "a", 0o600)
     // A project already loaded, or launched in the last 90s, needs no launcher: each extra launcher is another JVM that waits on the busy IDE.
     const launched = object(previous) && typeof previous.launched === "number" ? previous.launched : undefined
-    const recent = launched !== undefined && Date.now() - launched < 90_000
+    const recent = object(previous) && previous.closed === false && typeof previous.pid === "number" &&
+      typeof previous.token === "string" && stamp(previous.pid) === previous.token &&
+      launched !== undefined && Date.now() - launched < 90_000
     const proc = loaded.value || recent ? undefined : Bun.spawn(argv, {
       cwd: root,
       env: { ...process.env, DISPLAY: display, XAUTHORITY: auth },

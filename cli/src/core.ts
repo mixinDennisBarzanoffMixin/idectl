@@ -283,18 +283,22 @@ export function record(dir: string) {
   return path.join(cfg.state, "open", `${key}.json`)
 }
 
-export function projects(ide: Endpoint) {
+export function recorded(ide: Endpoint) {
   const dir = path.join(cfg.state, "open")
-  if (!ide.pid || !fs.existsSync(dir)) return []
-  const projects = fs.readdirSync(dir).filter((file) => file.endsWith(".json")).flatMap((file) => {
+  if (!fs.existsSync(dir)) return []
+  return fs.readdirSync(dir).filter((file) => file.endsWith(".json")).flatMap((file) => {
     const name = path.join(dir, file)
     const state: unknown = JSON.parse(fs.readFileSync(name, "utf8"))
     if (!object(state)) throw new Error(`Invalid IDE project record: ${name}`)
-    if (state.closed === true || state.ide !== ide.id || state.bridge !== ide.pid) return []
+    if (state.closed === true || state.ide !== ide.id) return []
     if (state.closed !== false || typeof state.project !== "string") throw new Error(`Invalid IDE project record: ${name}`)
-    return [state.project]
+    return [{ project: state.project, bridge: state.bridge }]
   })
-  return [...new Set(projects)]
+}
+
+export function projects(ide: Endpoint) {
+  if (!ide.pid) return []
+  return [...new Set(recorded(ide).filter((state) => state.bridge === ide.pid).map((state) => state.project))]
 }
 
 export function opened(ide: Endpoint) {

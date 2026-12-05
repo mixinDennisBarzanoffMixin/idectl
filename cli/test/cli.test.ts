@@ -4,7 +4,7 @@ import fs from "node:fs"
 import os from "node:os"
 import { browsers } from "../src/discovery"
 import { address, browser, prepare, scope } from "../src/project"
-import { rows, record, selection } from "../src/core"
+import { rows, record, recorded, selection } from "../src/core"
 import { wait, enqueue, recover } from "../src/job"
 import { context } from "../src/session"
 import { Repair } from "../src/core"
@@ -122,7 +122,11 @@ test("an explicit project selects its recorded active IDE and rejects ambiguity"
     expect(selection([{ ...ide, id: "other" }, ide], project)).toBe(ide)
     expect(() => selection([{ ...ide, id: "other" }], project)).toThrow("not recorded")
     expect(() => selection([ide, { ...ide, port: 2 }], project)).toThrow("multiple active IDEs")
+    // Restarted IDEs still need discovery candidates, but stale process records must not select a debugger.
+    expect(recorded({ ...ide, pid: ide.pid + 1 })).toEqual([{ project, bridge: ide.pid }])
+    expect(() => selection([{ ...ide, pid: ide.pid + 1 }], project)).toThrow("not recorded")
     fs.writeFileSync(file, JSON.stringify({ ide: ide.id, bridge: ide.pid, project, closed: true }))
+    expect(recorded(ide)).toEqual([])
     expect(() => selection([ide], project)).toThrow("not recorded")
   } finally {
     fs.rmSync(file)
