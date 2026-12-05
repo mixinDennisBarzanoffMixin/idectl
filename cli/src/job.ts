@@ -251,7 +251,7 @@ async function worker(folder: string, recover: boolean) {
     }
     if (proc.exitCode !== 0 && !stopped()) {
       if (fs.existsSync(statefile) && fs.readFileSync(statefile, "utf8") === "starting IDE") {
-        update("unknown", { error: "IDE launch outcome is unknown; inspect builds and sessions" })
+        update("unknown", { error: `IDE launch outcome is unknown; inspect builds and sessions: ${err.trim().slice(-2000)}` })
         return
       }
       clean()
