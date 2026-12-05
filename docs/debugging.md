@@ -49,6 +49,8 @@ To cross a Rust `.await`, prefer a breakpoint on the next application statement,
 On a `debug wait` timeout the CLI reports the app mount state, enabled breakpoint count and browser error groups; pass `--url URL` if the browser configuration does not identify its URL.
 Remove stale session-owned breakpoints; preserve disabled IDE-default or user-owned exception breakpoints.
 
+`debug console '{"lines":20}'` reads the selected session's retained console, including Bun's terminal-backed output.
+
 Browser launches reject a second active IDE session for the same recorded CDP endpoint, including sessions in other open projects. Reuse the project and session selectors in the error. A paused browser's `debug status` and `debug wait` include `browserPause`: the generated script location, a detected `debugger` statement or known IDE breakpoint/exception, and a recovery hint. The short-lived inspector never resumes the page. Chrome replays an existing pause without its original reason or other clients' breakpoint IDs, so this report preserves IDE evidence and explicitly labels an unexplained pause `unknown` rather than inferring a step.
 
 ## JetBrains tools

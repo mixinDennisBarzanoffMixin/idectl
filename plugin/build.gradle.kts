@@ -47,12 +47,14 @@ tasks.register<Jar>("debuggerPatch") {
       "META-INF/MANIFEST.MF",
       "com/github/hechtcarmel/jetbrainsdebuggermcpplugin/tools/util/FrameVariablesCollector*",
       "com/github/hechtcarmel/jetbrainsdebuggermcpplugin/history/CommandHistoryService*",
+      "com/github/hechtcarmel/jetbrainsdebuggermcpplugin/tools/util/ConsoleOutputReader*",
     )
   }
   from(debugger.output) {
     include(
       "com/github/hechtcarmel/jetbrainsdebuggermcpplugin/tools/util/FrameVariablesCollector*.class",
       "com/github/hechtcarmel/jetbrainsdebuggermcpplugin/history/CommandHistoryService*.class",
+      "com/github/hechtcarmel/jetbrainsdebuggermcpplugin/tools/util/ConsoleOutputReader*.class",
     )
   }
 }

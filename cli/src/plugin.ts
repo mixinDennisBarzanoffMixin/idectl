@@ -6,17 +6,18 @@ import { ides, launcher, object, stamp } from "./core"
 import type { Ide } from "./core"
 import debuggerFiles from "./debugger-plugin.json"
 
+const generated = new Set(["build", ".gradle", ".kotlin", ".intellijPlatform"])
 const plugin = path.resolve(import.meta.dir, "../../plugin")
 const base = path.join(os.homedir(), ".cache/idectl/plugin")
 const revision = sources(plugin)
 const debuggerHash = "cd277059784084db72cbdc7f7072f182df11a37a89e54f29ae5e16f39c89ca84"
 const debuggerUrl = "https://plugins.jetbrains.com/files/29233/1213010/jetbrains-debugger-mcp-plugin-5.4.0.zip"
-const patched = "180da459be032072c0a57aa988a698efb66738c07b46675d05c1aeab0b61bdc6"
+const patched = "c757570b72c18c4247fd100a0e0306bf75a12dc4f37f9bfa949f8702a5ada354"
 const debuggerJar = "lib/jetbrains-debugger-mcp-plugin-5.4.0.jar"
 
 function files(dir: string): string[] {
   return fs.readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
-    if (entry.name === "build" || entry.name === ".gradle" || entry.name === ".kotlin") return []
+    if (generated.has(entry.name)) return []
     const full = path.join(dir, entry.name)
     return entry.isDirectory() ? files(full) : [full]
   }).sort()
@@ -258,7 +259,7 @@ async function worker(dir: string, sdk: string, build: string, self = false, mcp
   try {
     update("copying")
     const source = path.join(dir, "source")
-    fs.cpSync(plugin, source, { recursive: true, filter: (file) => ![".gradle", "build", ".kotlin"].includes(path.basename(file)) })
+    fs.cpSync(plugin, source, { recursive: true, filter: (file) => !generated.has(path.basename(file)) })
     if (sources(source) !== revision) throw new Error("Plugin source changed while it was copied; retry the plugin build")
     update("building")
     const java = path.join(sdk, "jbr")
