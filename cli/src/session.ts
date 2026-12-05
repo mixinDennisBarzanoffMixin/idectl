@@ -399,11 +399,15 @@ async function worker(name: string, cleanup: boolean) {
     if (!publicUrl) throw new Error(`${front.url} is required in ${cfg.env}`)
     const url = new URL("/", publicUrl).href
     update("opening frontend")
-    let opened = await call(["open", front.project, "--ide", "webstorm", "--url", url])
+    const running = (await sessions()).filter((row) => row.runConfigurationName === front.browser && ["running", "paused"].includes(String(row.state)))
+    if (running.length > 1) throw new Error(`Multiple ${front.browser} sessions are active`)
+    const attached = running.length === 1 ? await debug.launchedBrowser(await debug.endpoint()) : undefined
+    const opening = ["open", front.project, "--ide", "webstorm", "--url", url, ...(attached ? ["--attach", attached.endpoint] : [])]
+    let opened = await call(opening)
     while (opened.phase === "plugin_installing") {
       if (stopped()) { await clean(); return }
       await Bun.sleep(500)
-      opened = await call(["open", front.project, "--ide", "webstorm", "--url", url])
+      opened = await call(opening)
     }
     if (!opened.ok) throw new Error(`WebStorm is ${String(opened.phase)}: ${String(opened.reason || opened.message || "inspect open status")}`)
     update("opening backend")

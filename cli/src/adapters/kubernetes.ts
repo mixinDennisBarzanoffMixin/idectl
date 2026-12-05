@@ -1,4 +1,5 @@
 import fs from "node:fs"
+import { forward } from "./forward"
 import path from "node:path"
 import { cfg } from "../config"
 import type { Kubernetes, Service, Target } from "../config"
@@ -131,8 +132,12 @@ export function kubernetes(opts: Kubernetes): Adapter {
       return { created: false, ids: before.ids, attachments: before.attachments }
     }
     if (item.mode === "replace" && item.agent === "node") throw new Error(`${item.id}: Telepresence replace requires agent "sidecar"`)
+    const inputs = item.mode === "replace" ? await Promise.all([
+      workload(item.workload, 5000),
+      command(["kubectl", "-n", ns, "get", "services", "-o", "json"], root, 5000).then(parse),
+    ]) : undefined
     const args = item.mode === "replace"
-      ? ["telepresence", "replace", item.workload, "--namespace", ns, "--container", item.container || "", "--mount", "false"]
+      ? ["telepresence", "replace", item.workload, "--namespace", ns, "--container", item.container || "", "--mount", "false", ...forward(inputs?.[0], item.container, port, inputs?.[1])]
       : ["telepresence", "intercept", item.workload, "--namespace", ns, "--port", `${port}:http`, ...(item.service ? ["--service", item.service] : []), "--mount", "false", ...(item.agent === "node" ? ["--node-agent"] : [])]
     if (item.mode === "replace" && !item.container) throw new Error(`${item.id}: replace requires a container`)
     const run = command([...args, "--format", "json", "--progress", "quiet"], root, item.mode === "replace" ? 330_000 : 20_000)
