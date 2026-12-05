@@ -297,7 +297,6 @@ async function worker(name: string, cleanup: boolean) {
     }
     if (await live()) {
       const ide = await debug.endpoint()
-      if (key === "browser") await debug.tool(ide, "stop_debug_session", { project_path: project, session_id: item.id }, 5000)
       if (key !== "browser") {
         const args = ["--ide", "webstorm", "--project", project]
         const runs = rows(await call(["jetbrains", "call", "idectl_run_status", "{}", ...args]), "runs")
@@ -305,6 +304,7 @@ async function worker(name: string, cleanup: boolean) {
         if (runs.length !== 1 || typeof runs[0].id !== "string") throw new Error(`Cannot identify one owned ${cfg} execution to stop`)
         await call(["jetbrains", "call", "idectl_run_stop", JSON.stringify({ id: runs[0].id }), ...args])
       }
+      if (await live()) await debug.tool(ide, "stop_debug_session", { project_path: project, session_id: item.id }, 5000)
       const until = Date.now() + 5000
       while (Date.now() < until) {
         const active = (await sessions(project)).some((row) => field(row, ["id", "sessionId"]) === item.id && ["running", "paused"].includes(String(row.state)))
