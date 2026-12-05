@@ -73,13 +73,13 @@ export async function local(item: Service) {
 
 export async function detach(item: Target, note: (text: string) => void = () => {}) {
   await preflight()
-  await adapter.connect()
+  await adapter.connect(note)
   return { ok: true, ...(await adapter.detach(item, port(item), note)) }
 }
 
 export async function attach(item: Service | Frontend, note: (text: string) => void = () => {}) {
   await preflight()
-  await adapter.connect()
+  await adapter.connect(note)
   if (item.mode === "intercept" && "ide" in item && !(await owned(item)))
     throw new Error(`The local ${item.id} process is not listening on port ${port(item)}; run debug start ${item.id}, then wait ${item.id} --service ${item.id}`)
   // A dev server's first request can compile for longer than one probe allows; ready is judged over a few seconds, not one attempt.

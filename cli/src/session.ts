@@ -421,7 +421,7 @@ async function worker(name: string, cleanup: boolean) {
     if (stopped()) { await clean(); return }
     update("connecting environment")
     await preflight()
-    await adapter.connect()
+    await adapter.connect((detail) => update("connecting environment", { detail }))
     await startWeb(front.configuration, "frontend")
     const existing = node ? undefined : jobs(rust).find((row) => row.name === service(name) && !["stopped", "failed"].includes(String(row.phase)))
     if (item.mode === "replace" && !existing) {

@@ -9,7 +9,7 @@ export type Route = { ids: string[]; attachments: Attachment[] }
 
 export type Adapter = {
   type: string
-  connect(): Promise<Json>
+  connect(note?: (text: string) => void): Promise<Json>
   doctor(targets: Target[]): Promise<{ checks: Record<string, boolean>; details: Json }>
   env(item: Service, dir: string): Promise<{ env: Record<string, string>; paths: { from: string; to: string }[] }>
   attach(item: Target, port: number, note: (text: string) => void): Promise<Route & { created: boolean }>

@@ -6,6 +6,7 @@ import type { Kubernetes, Service, Target } from "../config"
 import { object, parse, command, attempt } from "../core"
 import type { Json } from "../core"
 import type { Adapter } from "../adapter"
+import { connection } from "./connection"
 
 export function kubernetes(opts: Kubernetes): Adapter {
   const ns = opts.namespace
@@ -30,27 +31,7 @@ export function kubernetes(opts: Kubernetes): Adapter {
     return parse(await command(["telepresence", "status", "--format", "json"], root, 5000))
   }
 
-  async function connect() {
-    const ctx = await context()
-    const current = await attempt(status)
-    if (current.ok && object(current.value) && object(current.value.user_daemon)) {
-      const daemon = current.value.user_daemon
-      if (daemon.status === "Connected" && !Array.isArray(daemon.mapped_namespaces))
-        throw new Error("Telepresence returned no mapped namespaces")
-      const mapped = daemon.mapped_namespaces
-      if (daemon.status === "Connected" && daemon.kubernetes_context === ctx && Array.isArray(mapped) && mapped.includes(ns)) {
-        if (daemon.namespace === ns) return { context: ctx, namespace: ns }
-        // Short service names resolve only in the connected namespace; local processes (the frontend proxy) need them.
-        await command(["telepresence", "quit"], root, 10_000)
-      } else if (daemon.status === "Connected")
-        throw new Error(`Telepresence is connected to ${String(daemon.kubernetes_context)} without ${ns} mapped`)
-    }
-    await command(["telepresence", "connect", "--context", ctx, "--namespace", ns, "--mapped-namespaces", ns, "--format", "json", "--progress", "quiet"], root, 10_000)
-    const after = await status()
-    if (!object(after) || !object(after.user_daemon) || after.user_daemon.status !== "Connected")
-      throw new Error("Telepresence connect returned without a connected daemon; run telepresence status")
-    return { context: ctx, namespace: ns }
-  }
+  const connect = connection(root, ns)
 
   async function workloads() {
     const data = parse(await command(["telepresence", "list", "--namespace", ns, "--format", "json", "--progress", "quiet"], root, 5000))
@@ -353,6 +334,7 @@ export function kubernetes(opts: Kubernetes): Adapter {
         context: ctx.ok ? ctx.value : ctx.error,
         tunnel: user ? { status: user.status, context: user.kubernetes_context, namespaces: mapped } : daemon.ok ? daemon.value : daemon.error,
         missing: targets.filter((item) => !names.includes(item.workload)).map((item) => item.workload),
+        manager: manager && !manager.ok ? manager.error : undefined,
         timeout: replace && seconds < 120
           ? `Telepresence timeouts.intercept is ${seconds}s; replace restarts the workload, so set timeouts.intercept to at least 2m in ~/.config/telepresence/config.yml`
           : undefined,

@@ -22,6 +22,8 @@ A service's `ide` (`idectl.json`) chooses its debugger: RustRover for Rust binar
 
 Routing modes, from each service's `mode`:
 
+Kubernetes launches reuse the persistent Telepresence connection after checking its context, namespace, mapped namespace, root daemon and manager. Stopping a debug session leaves that connection running. A failed status probe or a connection to another environment fails without disconnecting it. Only a disconnected daemon runs `connect`; session progress reports its current startup phase while root-daemon/DNS setup completes.
+
 - `intercept`: the environment keeps its own copy running while its traffic goes to the IDE process. Use `route NAME` / `unroute NAME` to do this manually once a local service is ready.
 - `replace`: the environment's copy is stopped before the local process starts and restored after it stops. While it waits, the session's `detail` reports the workload's pods, so a disruption-budget wait is distinguishable from a stall. Use it for queue workers. Only `debug up NAME` starts such a service, because the session owns the stop and restore; other launches return `environment_repair_required`. That error means stop and request repair, not retry or launch manually.
 
