@@ -404,7 +404,7 @@ async function worker(name: string, cleanup: boolean) {
     const attached = running.length === 1 ? await debug.launchedBrowser(await debug.endpoint()) : undefined
     const opening = ["open", front.project, "--ide", "webstorm", "--url", url, ...(attached ? ["--attach", attached.endpoint] : [])]
     let opened = await call(opening)
-    while (opened.phase === "plugin_installing") {
+    while (opened.phase === "plugin_installing" || opened.phase === "starting") {
       if (stopped()) { await clean(); return }
       await Bun.sleep(500)
       opened = await call(opening)
@@ -412,7 +412,7 @@ async function worker(name: string, cleanup: boolean) {
     if (!opened.ok) throw new Error(`WebStorm is ${String(opened.phase)}: ${String(opened.reason || opened.message || "inspect open status")}`)
     update("opening backend")
     opened = await call(["open", item.project, "--ide", item.ide])
-    while (opened.phase === "plugin_installing") {
+    while (opened.phase === "plugin_installing" || opened.phase === "starting") {
       if (stopped()) { await clean(); return }
       await Bun.sleep(500)
       opened = await call(["open", item.project, "--ide", item.ide])
