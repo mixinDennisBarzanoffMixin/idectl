@@ -210,7 +210,7 @@ async function worker(folder: string, recover: boolean) {
     const killed = { before: false }
     const seen = { time: 0, compiling: false }
     update("preparing", { stage: "preparing" })
-    while (proc.exitCode === null) {
+    while (proc.exitCode === null && proc.signalCode === null) {
       const phase = fs.existsSync(statefile) ? fs.readFileSync(statefile, "utf8") : "preparing"
       if (phase === "starting IDE" && Date.now() - seen.time >= 1000) {
         seen.time = Date.now()
