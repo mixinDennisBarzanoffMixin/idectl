@@ -15,5 +15,6 @@ test("only a healthy connection to the selected environment can be reused", () =
   expect(() => connected(status, "local", "other")).toThrow("connection preserved")
   expect(() => connected({ ...status, root_daemon: { running: false } }, "local", "dev")).toThrow("without a ready root daemon")
   expect(() => connected({ ...status, traffic_manager: {} }, "local", "dev")).toThrow("without a ready root daemon")
+  expect(() => connected({ ...status, root_daemon: { running: true, dns: { error: "unavailable" } } }, "local", "dev")).toThrow("DNS is not ready")
   expect(() => connected({ ...status, user_daemon: { ...status.user_daemon, mapped_namespaces: [] } }, "local", "dev")).toThrow("no mapping")
 })

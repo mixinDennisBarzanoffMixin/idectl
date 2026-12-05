@@ -13,6 +13,8 @@ export function connected(value: unknown, ctx: string, ns: string) {
     throw new Error(`Telepresence has no mapping for ${ns}; connection preserved. Inspect telepresence status`)
   if (!object(value.root_daemon) || value.root_daemon.running !== true || !object(value.traffic_manager) || !value.traffic_manager.version)
     throw new Error("Telepresence reports a connected user daemon without a ready root daemon and traffic manager; inspect telepresence status")
+  if (object(value.root_daemon.dns) && typeof value.root_daemon.dns.error === "string" && value.root_daemon.dns.error)
+    throw new Error("Telepresence DNS is not ready; connection preserved. Inspect telepresence status")
   return true
 }
 
@@ -55,7 +57,7 @@ export function connection(root: string, ns: string) {
       note(`Connecting Telepresence to ${ctx}/${ns}; waiting for Kubernetes, traffic manager and root daemon/DNS`)
       const timer = setInterval(() => note(`Connecting Telepresence (${Date.now() - start}ms): ${phase() || "waiting for daemon startup"}`), 2000)
       try {
-        // Fresh root-daemon/DNS setup measured 8s on the development host; it is not a per-launch cost.
+        // Cold root-daemon/DNS setup gets its own budget; healthy launches only run the fast status check.
         await command(["telepresence", "connect", "--context", ctx, "--namespace", ns, "--mapped-namespaces", ns, "--format", "json", "--progress", "quiet"], root, 25_000)
       } finally {
         clearInterval(timer)
