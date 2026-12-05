@@ -449,7 +449,8 @@ async function worker(name: string, cleanup: boolean) {
       if (live.state === "paused") {
         // Node's debugger stops every worker thread a runtime such as tsx starts; those pauses carry no breakpoint and only delay startup.
         const status = await debug.tool(await debug.endpoint(), "get_debug_session_status", { project_path: rust, session_id: id }, 5000).catch(() => undefined)
-        if (object(status) && !status.breakpointHit && /worker/i.test(String(status.currentThread)) && output.resumes < 20) {
+        if (object(status) && !status.breakpointHit && object(status.currentThread)
+          && /worker/i.test(String(status.currentThread.name)) && output.resumes < 20) {
           output.resumes += 1
           await debug.tool(await debug.endpoint(), "resume_execution", { project_path: rust, session_id: id }, 5000)
           return { ok: false, phase: "starting" }
