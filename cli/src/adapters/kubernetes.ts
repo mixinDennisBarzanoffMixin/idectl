@@ -11,7 +11,7 @@ export function kubernetes(opts: Kubernetes): Adapter {
   const root = cfg.root
 
   async function context() {
-    const value = (await command(["kubectl", "config", "current-context"], root, 3000)).trim()
+    const value = (await command(["kubectl", "config", "current-context"], root, 5000)).trim()
     if (!value) throw new Error("Select this machine's Kubernetes context before connecting")
     return value
   }
@@ -311,9 +311,9 @@ export function kubernetes(opts: Kubernetes): Adapter {
     const ctx = await attempt(context)
     const [daemon, list, manager] = await Promise.all([
       attempt(status),
-      attempt(async () => parse(await command(["kubectl", "get", "deployments,statefulsets", "-n", ns, "-o", "json"], root, 5000))),
+      attempt(async () => parse(await command(["kubectl", "get", "deployments,statefulsets", "-n", ns, "-o", "json"], root, 10_000))),
       opts.manager && ctx.ok
-        ? attempt(async () => parse(await command(["helm", "--kube-context", ctx.value, "--namespace", opts.manager!.namespace, "get", "values", opts.manager!.release, "--all", "--output", "json"], root, 5000)))
+        ? attempt(async () => parse(await command(["helm", "--kube-context", ctx.value, "--namespace", opts.manager!.namespace, "get", "values", opts.manager!.release, "--all", "--output", "json"], root, 30_000)))
         : Promise.resolve(undefined),
     ])
     const user = daemon.ok && object(daemon.value) && object(daemon.value.user_daemon) ? daemon.value.user_daemon : undefined

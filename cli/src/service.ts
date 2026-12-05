@@ -29,7 +29,7 @@ export function port(item: Target) {
 }
 
 export async function preflight() {
-  if (cfg.preflight) await command(cfg.preflight, cfg.root, 10_000)
+  if (cfg.preflight) await command(cfg.preflight, cfg.root, 30_000)
 }
 
 export async function health(item: Target) {
