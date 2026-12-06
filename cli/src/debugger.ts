@@ -2,6 +2,7 @@ import fs from "node:fs"
 import path from "node:path"
 import { browsers } from "./discovery"
 import { native } from "./jetbrains"
+import { stop } from "./stop"
 import { pause } from "./pause"
 import { vars } from "./service"
 import { owner as browserOwner } from "./browser-owner"
@@ -186,6 +187,10 @@ export function debuggerClient(opts: Options) {
           `Select --session ID: ${JSON.stringify(live.map((row) => ({ id: row.id, name: row.name, state: row.state })))}; for frontend inspection select the paused ${needFrontend().browser} session and inspect before resuming`,
         )
       if (live.length === 1) args.session_id = field(live[0], ["id", "sessionId"])
+    }
+    if (name === "stop_debug_session" && ide.id === "webstorm") {
+      const result = await stop(ide, args)
+      if (result) return result
     }
     const result = content(await rpc(ide.port, "tools/call", { name, arguments: args }, timeout))
     if (ide.id === "webstorm" && ["get_debug_session_status", "wait_for_pause"].includes(name) && object(result) && result.state === "paused" && result.name === cfg.frontend?.browser) {
