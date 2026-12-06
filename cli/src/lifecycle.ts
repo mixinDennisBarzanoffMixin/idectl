@@ -76,7 +76,7 @@ export function lifecycle(ctx: Context) {
     const plugin = ensure(ide, bin, Boolean(listener))
     if (!plugin.ok) return { ...plugin, ide: ide.id, project: cfg.project }
     if (!listener && plugin.running)
-      return { ok: false, phase: "ide_restart_required", ide: ide.id, project: cfg.project, message: `Close ${ide.name} after finishing active work, then open the project again to enable its debugger connection` }
+      return { ok: false, phase: "starting", ide: ide.id, project: cfg.project, reason: `${ide.name} is running with the current plugin; waiting for its debugger listener on port ${ide.port}. Inspect the IDE log if startup does not finish.` }
     if (!project) prepare(cfg as ReturnType<typeof scope>)
     const loaded = { value: false }
     if (listener && !project) {
