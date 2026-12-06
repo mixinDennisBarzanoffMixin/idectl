@@ -163,12 +163,13 @@ export function browser(
 ) {
   const page = new URL(url)
   if (!["http:", "https:"].includes(page.protocol)) throw new Error("Browser debugging requires an HTTP(S) URL")
+  const base = `${page.origin}${page.pathname.replace(/\/+$/, "")}`
   const mappings = [
-    [`${page.origin}/src`, path.join(component, "src")],
-    [`${page.origin}/@fs//workspace`, root],
-    [`${page.origin}/@fs/workspace`, root],
-    [`${page.origin}/@fs/${root}`, root],
-    [`${page.origin}/@fs${root}`, root],
+    [`${base}/src`, path.join(component, "src")],
+    [`${base}/@fs//workspace`, root],
+    [`${base}/@fs/workspace`, root],
+    [`${base}/@fs/${root}`, root],
+    [`${base}/@fs${root}`, root],
   ]
   const dir = path.join(project, ".idea/runConfigurations")
   fs.mkdirSync(dir, { recursive: true })
