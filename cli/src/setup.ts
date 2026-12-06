@@ -42,6 +42,11 @@ p,tree=load('other.xml')
 c=child(tree,'component',{'name':'PropertiesComponent'})
 child(c,'property',{'name':'power.save.mode'}).set('value','true')
 E.ElementTree(tree).write(p,encoding='unicode')
+p,tree=load('ide.general.xml')
+c=child(tree,'component',{'name':'Registry'})
+# The HTML JavaScript console has no retained text API for debugger tools.
+child(c,'entry',{'key':'js.debugger.webconsole.enable'}).set('value','false')
+E.ElementTree(tree).write(p,encoding='unicode')
 p,tree=load('mcpServer.xml')
 c=child(tree,'component',{'name':'McpServerSettings'})
 for name,value in [('consent','GRANTED'),('enableBraveMode','true'),('enableMcpServer','true'),('mcpServerPort',sys.argv[3])]:
