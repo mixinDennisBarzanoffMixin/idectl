@@ -32,10 +32,10 @@ export async function preflight() {
   if (cfg.preflight) await command(cfg.preflight, cfg.root, 30_000)
 }
 
-export async function health(item: Target) {
+export async function health(item: Target, timeout = 500) {
   if (!item.health) throw new Error(`${item.id} has no "health" path in idectl.json`)
   const url = `http://127.0.0.1:${port(item)}${item.health}`
-  const hit = await fetch(url, { signal: AbortSignal.timeout(500) }).then(
+  const hit = await fetch(url, { signal: AbortSignal.timeout(timeout) }).then(
     (res) => ({ ok: res.ok, status: res.status }),
     () => ({ ok: false, status: 0 }),
   )
@@ -84,7 +84,11 @@ export async function attach(item: Service | Frontend, note: (text: string) => v
     throw new Error(`The local ${item.id} process is not listening on port ${port(item)}; run debug start ${item.id}, then wait ${item.id} --service ${item.id}`)
   // A dev server's first request can compile for longer than one probe allows; ready is judged over a few seconds, not one attempt.
   const settled = async () => {
-    for (let i = 0; i < 10; i++) if ((await health(item)).ok || (await Bun.sleep(300), false)) return true
+    const until = Date.now() + 5000
+    while (Date.now() < until) {
+      if ((await health(item, Math.max(1, until - Date.now()))).ok) return true
+      await Bun.sleep(Math.max(0, Math.min(300, until - Date.now())))
+    }
     return false
   }
   if (item.mode === "intercept" && !(await settled()))

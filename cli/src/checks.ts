@@ -4,7 +4,7 @@ import { inspect, mounted, reload, tab } from "./browser"
 import { root, object, attempt, rows, field, record } from "./core"
 import type { Endpoint } from "./core"
 import type { debuggerClient } from "./debugger"
-import { port } from "./service"
+import { port, health as probe } from "./service"
 import { cfg, needFrontend } from "./config"
 
 export function checks(debug: ReturnType<typeof debuggerClient>, opts: { project?: string; url?: string }) {
@@ -27,10 +27,9 @@ export function checks(debug: ReturnType<typeof debuggerClient>, opts: { project
       if (!sessions.length) return { ok: false, phase: "missing", service: "frontend", reason: "Start the frontend debug session first" }
       if (sessions.length > 1) return { ok: false, phase: "unknown", service: "frontend", reason: "Multiple frontend sessions are active" }
       if (sessions[0].state === "paused") return { ok: false, phase: "paused", service: "frontend", session: sessions[0] }
-      const url = `http://127.0.0.1:${port(needFrontend())}${needFrontend().health}`
-      const health = await fetch(url, { signal: AbortSignal.timeout(500) }).then((res) => ({ ok: res.ok, status: res.status }), () => ({ ok: false, status: 0 }))
-      if (health.ok) return { ok: true, phase: "ready", service: "frontend", session: sessions[0], health: { ...health, url } }
-      if (Date.now() >= until) return { ok: false, phase: "waiting", service: "frontend", session: sessions[0], health: { ...health, url } }
+      const health = await probe(needFrontend(), Math.max(1, Math.min(5000, until - Date.now())))
+      if (health.ok) return { ok: true, phase: "ready", service: "frontend", session: sessions[0], health }
+      if (Date.now() >= until) return { ok: false, phase: "waiting", service: "frontend", session: sessions[0], health }
       await Bun.sleep(Math.min(250, until - Date.now()))
     }
   }
