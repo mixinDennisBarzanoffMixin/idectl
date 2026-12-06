@@ -376,7 +376,7 @@ async function worker(name: string, cleanup: boolean) {
         throw new Error("The backend launch changed; it was preserved")
       if (job && !["stopped", "failed"].includes(String(job.phase))) {
         cancel(service(name), rust)
-        const until = Date.now() + 5000
+        const until = Date.now() + 15000
         while (Date.now() < until) {
           const value = jobs(rust).find((row) => row.name === service(name))
           if (value && ["stopped", "failed"].includes(String(value.phase))) break
