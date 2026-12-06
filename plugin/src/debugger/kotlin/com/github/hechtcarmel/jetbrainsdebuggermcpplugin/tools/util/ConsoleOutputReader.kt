@@ -49,7 +49,7 @@ internal object ConsoleOutputReader {
         return page(editor.document, sessionId, lines, offset, maxChars, view.hasDeferredOutput(), view.isOutputPaused)
     }
 
-    private fun unwrap(console: ConsoleView): ConsoleView {
+    internal fun unwrap(console: ConsoleView): ConsoleView {
         val visited = Collections.newSetFromMap(IdentityHashMap<ConsoleView, Boolean>())
         var view = console
         while (visited.add(view)) {

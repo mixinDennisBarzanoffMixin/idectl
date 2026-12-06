@@ -48,6 +48,7 @@ tasks.register<Jar>("debuggerPatch") {
       "com/github/hechtcarmel/jetbrainsdebuggermcpplugin/tools/util/FrameVariablesCollector*",
       "com/github/hechtcarmel/jetbrainsdebuggermcpplugin/history/CommandHistoryService*",
       "com/github/hechtcarmel/jetbrainsdebuggermcpplugin/tools/util/ConsoleOutputReader*",
+      "com/github/hechtcarmel/jetbrainsdebuggermcpplugin/tools/session/GetConsoleOutputTool*",
     )
   }
   from(debugger.output) {
@@ -55,6 +56,8 @@ tasks.register<Jar>("debuggerPatch") {
       "com/github/hechtcarmel/jetbrainsdebuggermcpplugin/tools/util/FrameVariablesCollector*.class",
       "com/github/hechtcarmel/jetbrainsdebuggermcpplugin/history/CommandHistoryService*.class",
       "com/github/hechtcarmel/jetbrainsdebuggermcpplugin/tools/util/ConsoleOutputReader*.class",
+      "com/github/hechtcarmel/jetbrainsdebuggermcpplugin/tools/util/HtmlConsole*.class",
+      "com/github/hechtcarmel/jetbrainsdebuggermcpplugin/tools/session/GetConsoleOutputTool*.class",
     )
   }
 }

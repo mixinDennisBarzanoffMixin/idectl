@@ -12,7 +12,7 @@ const base = path.join(os.homedir(), ".cache/idectl/plugin")
 const revision = sources(plugin)
 const debuggerHash = "cd277059784084db72cbdc7f7072f182df11a37a89e54f29ae5e16f39c89ca84"
 const debuggerUrl = "https://plugins.jetbrains.com/files/29233/1213010/jetbrains-debugger-mcp-plugin-5.4.0.zip"
-const patched = "c757570b72c18c4247fd100a0e0306bf75a12dc4f37f9bfa949f8702a5ada354"
+const patched = "fe8723f4096db1b7142dba78456754deb32ea74776330207db3870fd40275d20"
 const debuggerJar = "lib/jetbrains-debugger-mcp-plugin-5.4.0.jar"
 
 function files(dir: string): string[] {

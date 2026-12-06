@@ -44,8 +44,8 @@ child(c,'property',{'name':'power.save.mode'}).set('value','true')
 E.ElementTree(tree).write(p,encoding='unicode')
 p,tree=load('ide.general.xml')
 c=child(tree,'component',{'name':'Registry'})
-# The HTML JavaScript console has no retained text API for debugger tools.
-child(c,'entry',{'key':'js.debugger.webconsole.enable'}).set('value','false')
+# Use the supported HTML console; the legacy console can deadlock resolving hyperlinks.
+child(c,'entry',{'key':'js.debugger.webconsole.enable'}).set('value','true')
 E.ElementTree(tree).write(p,encoding='unicode')
 p,tree=load('mcpServer.xml')
 c=child(tree,'component',{'name':'McpServerSettings'})
