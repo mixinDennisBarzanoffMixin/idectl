@@ -21,7 +21,8 @@ export const ideIds = ["rustrover", "webstorm", "android-studio"] as const
 export type Ide = (typeof ideIds)[number]
 /** Rust services run a built binary in RustRover; Node and Bun services run a WebStorm configuration and Dart and Flutter services an Android Studio one, neither with a binary. */
 export type Service = Target & { ide: Ide; binary?: string; container: string; /** Env-file variable naming the device a Flutter configuration launches on. */ device?: string; /** File the service's Dart VM writes its service URI to (--write-service-info), so debug reload can hot-reload it. */ vmService?: string }
-export type Frontend = Target & { browser: string; url: string; mounted: string }
+export type Mount = { project: string; path: string }
+export type Frontend = Target & { browser: string; url: string; mounted: string; mounts: Mount[] }
 export type Kubernetes = { type: "kubernetes"; namespace: string; skip: string[]; manager?: { namespace: string; release: string } }
 /** A debugger-attach configuration for processes the services spawn themselves; `file` holds the inspect port the spawner reads. */
 export type Attach = { project: string; configuration: string; port: string; file: string; service?: string }
@@ -99,6 +100,18 @@ function isIde(value: string): value is Ide {
   return (ideIds as readonly string[]).includes(value)
 }
 
+function mounts(value: unknown): Mount[] {
+  if (value === undefined) return []
+  if (!Array.isArray(value)) throw new Error(`${file}: frontend.mounts must be an array`)
+  return value.map((value) => {
+    const item = record(value, "frontend.mounts entry")
+    const prefix = text(item.path, "frontend.mounts.path")
+    if (!/^\/(?:[A-Za-z0-9_-]+\/)*[A-Za-z0-9_-]+\/?$/.test(prefix))
+      throw new Error(`${file}: frontend.mounts.path must be an application path`)
+    return { project: text(item.project, "frontend.mounts.project"), path: prefix.replace(/\/+$/, "") }
+  })
+}
+
 function adapter(value: unknown): Adapter {
   const item = record(value, "adapter")
   if (item.type === "none") return { type: "none" }
@@ -139,6 +152,7 @@ export function load(dir: string): Config {
           browser: text(front.browser, "frontend.browser"),
           url: text(front.url, "frontend.url"),
           mounted: text(front.mounted, "frontend.mounted"),
+          mounts: mounts(front.mounts),
         }
       : undefined,
     services: Object.fromEntries(Object.entries(services).map(([id, value]) => {

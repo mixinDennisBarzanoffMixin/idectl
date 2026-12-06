@@ -3,7 +3,7 @@ import os from "node:os"
 import path from "node:path"
 import { pathToFileURL } from "node:url"
 import { cfg, needFrontend } from "./config"
-import { sources } from "./sources"
+import { contents, embedded, mappings } from "./browser-sources"
 
 export function scope(cwd: string, target: string, home = os.homedir()) {
   const root = fs.realpathSync(cwd)
@@ -79,7 +79,7 @@ export function prepare(value: ReturnType<typeof scope>) {
     path.join(dir, "source.iml"),
     dart
       ? `<module type="WEB_MODULE" version="4"><component name="NewModuleRootManager"><content url="${xml(pathToFileURL(value.content).href)}"><excludePattern pattern=".dart_tool"/><excludePattern pattern="build"/><excludePattern pattern="node_modules"/>${excluded}</content><orderEntry type="sourceFolder" forTests="false"/><orderEntry type="library" name="Dart SDK" level="project"/><orderEntry type="library" name="Dart Packages" level="project"/></component></module>`
-      : `<module type="WEB_MODULE" version="4"><component name="NewModuleRootManager">${(value.ide === "webstorm" ? sources(value.root, value.component) : [value.content]).map((dir) => `<content url="${xml(pathToFileURL(dir).href)}"><excludePattern pattern="node_modules"/><excludePattern pattern="target"/><excludePattern pattern="dist"/></content>`).join("")}<orderEntry type="sourceFolder" forTests="false"/></component></module>`,
+      : `<module type="WEB_MODULE" version="4"><component name="NewModuleRootManager">${(value.ide === "webstorm" ? contents(value.root, value.component, embedded(value.root, value.component)) : [value.content]).map((dir) => `<content url="${xml(pathToFileURL(dir).href)}"><excludePattern pattern="node_modules"/><excludePattern pattern="target"/><excludePattern pattern="dist"/></content>`).join("")}<orderEntry type="sourceFolder" forTests="false"/></component></module>`,
   )
   if (dart) {
     // The Dart plugin treats a project as Dart-enabled when its module depends on a project library named "Dart SDK".
@@ -163,14 +163,7 @@ export function browser(
 ) {
   const page = new URL(url)
   if (!["http:", "https:"].includes(page.protocol)) throw new Error("Browser debugging requires an HTTP(S) URL")
-  const base = `${page.origin}${page.pathname.replace(/\/+$/, "")}`
-  const mappings = [
-    [`${base}/src`, path.join(component, "src")],
-    [`${base}/@fs//workspace`, root],
-    [`${base}/@fs/workspace`, root],
-    [`${base}/@fs/${root}`, root],
-    [`${base}/@fs${root}`, root],
-  ]
+  const mapped = mappings(root, component, url, embedded(root, component))
   const dir = path.join(project, ".idea/runConfigurations")
   fs.mkdirSync(dir, { recursive: true })
   const file = path.join(dir, `${needFrontend().browser.replace(/[^A-Za-z0-9]+/g, "_")}.xml`)
@@ -178,7 +171,7 @@ export function browser(
   const type = target
     ? `type="ChromiumRemoteDebugType" host="${xml(target.hostname.replace(/^\[|\]$/g, ""))}" port="${target.port}"`
     : `type="JavascriptDebugType" uri="${xml(page.href)}" useFirstLineBreakpoints="false" useTemporaryUserDataDir="true"`
-  const text = `<component name="ProjectRunConfigurationManager"><configuration default="false" name="${xml(needFrontend().browser)}" ${type}>${mappings.map(([url, file]) => `<mapping url="${xml(url)}" local-file="${xml(file)}"/>`).join("")}<method v="2"/></configuration></component>`
+  const text = `<component name="ProjectRunConfigurationManager"><configuration default="false" name="${xml(needFrontend().browser)}" ${type}>${mapped.map(([url, file]) => `<mapping url="${xml(url)}" local-file="${xml(file)}"/>`).join("")}<method v="2"/></configuration></component>`
   return save(file, text)
 }
 

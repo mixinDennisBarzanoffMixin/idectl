@@ -3,6 +3,7 @@ import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
 import { browser } from "../src/project"
+import { mappings } from "../src/browser-sources"
 
 test("maps mounted Vite sources using the application's URL prefix", () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "idectl-mappings-"))
@@ -21,4 +22,11 @@ test("maps mounted Vite sources using the application's URL prefix", () => {
   } finally {
     fs.rmSync(dir, { recursive: true, force: true })
   }
+})
+
+test("maps an embedded app alongside its host without replacing the host sources", () => {
+  const mapped = mappings("/repo", "/repo/app", "https://example.test/", [{ project: "editor", path: "/editor" }])
+  expect(mapped).toContainEqual(["https://example.test/src", "/repo/app/src"])
+  expect(mapped).toContainEqual(["https://example.test/editor/src", "/repo/editor/src"])
+  expect(mapped).toContainEqual(["https://example.test/editor/@fs//workspace", "/repo"])
 })
