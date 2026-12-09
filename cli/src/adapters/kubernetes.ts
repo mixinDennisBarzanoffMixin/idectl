@@ -105,6 +105,34 @@ export function kubernetes(opts: Kubernetes): Adapter {
     return result
   }
 
+  function live(list: Json[]) {
+    return list.filter((pod) => !(object(pod.metadata) && pod.metadata.deletionTimestamp) && !(object(pod.status) && pod.status.phase === "Failed"))
+  }
+
+  function sidecar(pod: Json) {
+    return object(pod.spec) && Array.isArray(pod.spec.containers) && pod.spec.containers.filter(object).some((row) => row.name === "traffic-agent")
+  }
+
+  function ready(pod: Json) {
+    return object(pod.status) && Array.isArray(pod.status.containerStatuses) && pod.status.containerStatuses.length > 0 &&
+      pod.status.containerStatuses.filter(object).every((row) => row.ready === true)
+  }
+
+  // An earlier sidecar attachment leaves its traffic agent in the pod, and Telepresence then refuses every node agent for that workload.
+  async function clear(item: Target, note: (text: string) => void) {
+    if (!live(await pods(item)).some(sidecar)) return
+    await command(["telepresence", "uninstall", item.workload, "--progress", "quiet"], root, 20_000)
+    const until = Date.now() + 300_000
+    while (Date.now() < until) {
+      const list = live(await pods(item))
+      if (list.length && !list.some(sidecar) && list.every(ready)) return
+      const text = await attempt(() => summary(item))
+      if (text.ok) note(`Removing the sidecar traffic agent left on ${item.workload}; ${text.value}`)
+      await Bun.sleep(2000)
+    }
+    throw new Error(`${item.workload} still has a sidecar traffic agent or no ready pod 5 minutes after telepresence uninstall ${item.workload}; check kubectl -n ${ns} get pods`)
+  }
+
   async function attach(item: Target, port: number, note: (text: string) => void) {
     const before = await routed(item)
     if (before) {
@@ -113,13 +141,14 @@ export function kubernetes(opts: Kubernetes): Adapter {
       return { created: false, ids: before.ids, attachments: before.attachments }
     }
     if (item.mode === "replace" && item.agent === "node") throw new Error(`${item.id}: Telepresence replace requires agent "sidecar"`)
+    if (item.agent === "node") await clear(item, note)
     const inputs = item.mode === "replace" ? await Promise.all([
       workload(item.workload, 5000),
       command(["kubectl", "-n", ns, "get", "services", "-o", "json"], root, 5000).then(parse),
     ]) : undefined
     const args = item.mode === "replace"
       ? ["telepresence", "replace", item.workload, "--namespace", ns, "--container", item.container || "", "--mount", "false", ...forward(inputs?.[0], item.container, port, inputs?.[1])]
-      : ["telepresence", "intercept", item.workload, "--namespace", ns, "--port", `${port}:http`, ...(item.service ? ["--service", item.service] : []), "--mount", "false", ...(item.agent === "node" ? ["--node-agent"] : [])]
+      : ["telepresence", "intercept", item.workload, "--namespace", ns, "--port", `${port}:http`, ...(item.service ? ["--service", item.service] : []), "--mount", "false", `--node-agent=${item.agent === "node"}`]
     if (item.mode === "replace" && !item.container) throw new Error(`${item.id}: replace requires a container`)
     const run = command([...args, "--format", "json", "--progress", "quiet"], root, item.mode === "replace" ? 330_000 : 20_000)
     if (item.mode === "replace") {
