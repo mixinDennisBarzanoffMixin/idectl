@@ -91,7 +91,7 @@ ${bin} ides
 ${bin} ide install|uninstall webstorm|rustrover   (run the IDE as a systemd user service from boot)
 ${bin} connect
 ${bin} env SERVICE   (WebStorm services: the launch environment as JSON, for script/ide wrappers)
-${bin} open PATH [LINE] [--ide ID] [--url URL] [--attach ENDPOINT]
+${bin} open PATH [LINE] [--ide ID] [--url URL]
 ${bin} close PATH | close --project PATH
 ${bin} route|unroute frontend|${names}
 ${bin} breakpoint set FILE LINE [--once] [--condition EXPRESSION] [JSON] | list | remove ID

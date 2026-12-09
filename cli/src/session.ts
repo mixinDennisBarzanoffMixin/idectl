@@ -408,8 +408,7 @@ async function worker(name: string, cleanup: boolean) {
     update("opening frontend")
     const running = (await sessions()).filter((row) => row.runConfigurationName === front.browser && ["running", "paused"].includes(String(row.state)))
     if (running.length > 1) throw new Error(`Multiple ${front.browser} sessions are active`)
-    const attached = running.length === 1 ? await debug.launchedBrowser(await debug.endpoint()) : undefined
-    const opening = ["open", front.project, "--ide", "webstorm", "--url", url, ...(attached ? ["--attach", attached.endpoint] : [])]
+    const opening = ["open", front.project, "--ide", "webstorm", "--url", url]
     let opened = await call(opening)
     while (opened.phase === "plugin_installing" || opened.phase === "starting") {
       if (stopped()) { await clean(); return }
