@@ -1,7 +1,7 @@
 import fs from "node:fs"
 import path from "node:path"
 import { browsers } from "./discovery"
-import { scope, prepare, browser, address } from "./project"
+import { scope, prepare, browser } from "./project"
 import { root, ides, object, command, attempt, launcher, sockets, owner, record, stamp, rows, field, recorded, content } from "./core"
 import { jetbrains } from "./jetbrains"
 import type { Json, Endpoint } from "./core"
@@ -28,6 +28,8 @@ export function lifecycle(ctx: Context) {
   const tool = ctx.tool
   const kill = ctx.kill
   async function open(values: string[]) {
+    if (attach)
+      throw new Error("Browser debugging requires an IDE-owned JavaScript Debug session. Open with --url, start the browser configuration, then attach the preview to the returned endpoint. Chrome remote attach uses an exclusive debugger channel and cannot share browser automation.")
     const target = values.shift()
     if (!target && !project) throw new Error("open requires a component directory or source file")
     if (project && !chosen) throw new Error("open with --project requires --ide")
@@ -41,29 +43,6 @@ export function lifecycle(ctx: Context) {
       : scope(root, target!)
     const ide = ides.find((item) => item.id === (chosen || cfg.ide))
     if (!ide) throw new Error(`unknown IDE ${chosen || cfg.ide}`)
-    if (attach) {
-      if (!url) throw new Error("--attach requires --url with the application URL for source mappings")
-      if (ide.id !== "webstorm") throw new Error("--attach requires WebStorm")
-      const target = address(attach)
-      const socket = (await sockets()).find((row) => row.port === Number(target.port))
-      if (!socket?.pid)
-        throw new Error("Browser endpoint is not listening or its process ownership is unavailable; no probe sent")
-      const exe =
-        process.platform === "linux"
-          ? fs.realpathSync(`/proc/${socket.pid}/exe`)
-          : (await command(["ps", "-p", String(socket.pid), "-o", "comm="], root, 1000)).trim()
-      if (
-        !/^(chrome|chromium|chrome-headless-shell|headless_shell|Google Chrome(?: for Testing| Canary)?)$/i.test(
-          path.basename(exe),
-        )
-      )
-        throw new Error("Attach port does not belong to Chromium; no probe sent")
-      const res = await fetch(new URL("json/version", target), { signal: AbortSignal.timeout(3000) })
-      if (!res.ok) throw new Error(`Browser debug endpoint returned HTTP ${res.status}`)
-      const data: unknown = await res.json()
-      if (!object(data) || typeof data.Browser !== "string" || typeof data.webSocketDebuggerUrl !== "string")
-        throw new Error("Chromium listener did not return a browser debugging endpoint")
-    }
     const bin = launcher(ide)
     if (!bin) throw new Error(`${ide.name} is not installed; install it and the Debugger MCP plugin on this VM`)
     const line = values.shift()
@@ -106,7 +85,7 @@ export function lifecycle(ctx: Context) {
       }
     }
     if (url && ide.id !== "webstorm") throw new Error("--url requires WebStorm")
-    if (url) browser(root, scope(root, cfg.source).component, cfg.project, url, attach)
+    if (url) browser(root, scope(root, cfg.source).component, cfg.project, url)
     if (loaded.value) {
       const client = await jetbrains(ide.port + 300)
       try {
@@ -163,7 +142,7 @@ export function lifecycle(ctx: Context) {
       closed: false,
       launched: proc ? Date.now() : launched,
       url: url ? new URL(url).href : object(previous) && typeof previous.url === "string" ? previous.url : undefined,
-      endpoint: attach ? address(attach).origin : url ? undefined : object(previous) && typeof previous.endpoint === "string" ? previous.endpoint : undefined,
+      endpoint: undefined,
     }
     fs.writeFileSync(file, JSON.stringify(state), { mode: 0o600 })
     const waiting = { reason: "Waiting for the IDE and Debugger MCP project to load" }
@@ -192,9 +171,7 @@ export function lifecycle(ctx: Context) {
           !runs.some(
             (item) =>
               item.name === needFrontend().browser &&
-              (attach
-                ? item.typeId === "ChromiumRemoteDebugType"
-                : String(item.description).includes(new URL(url).href)),
+              String(item.description).includes(new URL(url).href),
           )
         )
           throw new Error(`Waiting for WebStorm to load ${needFrontend().browser}; reopen this project if its configuration is stale`)
@@ -229,7 +206,6 @@ export function lifecycle(ctx: Context) {
           context: ["--ide", ide.id, "--project", cfg.project],
           configuration: url ? needFrontend().browser : undefined,
           url: url ? new URL(url).href : undefined,
-          endpoint: attach ? address(attach).origin : undefined,
         }
       }
       waiting.reason = ready.error.slice(0, 600)

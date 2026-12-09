@@ -3,7 +3,6 @@ import path from "node:path"
 import { browsers } from "./discovery"
 import { native } from "./jetbrains"
 import { stop } from "./stop"
-import { pause } from "./pause"
 import { vars } from "./service"
 import { owner as browserOwner } from "./browser-owner"
 import { cfg, needFrontend } from "./config"
@@ -193,15 +192,6 @@ export function debuggerClient(opts: Options) {
       if (result) return result
     }
     const result = content(await rpc(ide.port, "tools/call", { name, arguments: args }, timeout))
-    if (ide.id === "webstorm" && ["get_debug_session_status", "wait_for_pause"].includes(name) && object(result) && result.state === "paused" && result.name === cfg.frontend?.browser) {
-      const report = await attempt(async () => {
-        const browser = await launchedBrowser(ide)
-        const url = vars()[needFrontend().url]
-        if (!url) throw new Error("Browser URL is missing from the configured environment")
-        return pause(browser.endpoint, url, result)
-      })
-      return { ...result, browserPause: report }
-    }
     if (name === "evaluate_expression" && object(result) && object(result.result) && typeof result.result.value === "string" && result.result.value.startsWith("ERROR:")) {
       const error = result.result.value
       return { ...result, result: { ...result.result, error, hint: evaluation(error) } }

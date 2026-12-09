@@ -53,7 +53,7 @@ Remove stale session-owned breakpoints; preserve disabled IDE-default or user-ow
 
 `debug console '{"lines":20}'` reads the selected session's retained console, including Bun's terminal-backed output.
 
-Browser launches reject a second active IDE session for the same recorded CDP endpoint, including sessions in other open projects. Reuse the project and session selectors in the error. A paused browser's `debug status` and `debug wait` include `browserPause`: the generated script location, a detected `debugger` statement or known IDE breakpoint/exception, and a recovery hint. The short-lived inspector never resumes the page. Chrome replays an existing pause without its original reason or other clients' breakpoint IDs, so this report preserves IDE evidence and explicitly labels an unexplained pause `unknown` rather than inferring a step.
+Browser launches reject a second active IDE session for the same recorded CDP endpoint, including sessions in other open projects. Reuse the project and session selectors in the error. Read suspension state and expressions through the IDE; status and wait do not open a second protocol debugger to inspect the pause.
 
 ## JetBrains tools
 
@@ -71,6 +71,6 @@ A service that starts short-lived child processes (a Node driver per request) ca
 
 The configuration is a WebStorm `ChromiumRemoteDebugType` run configuration on that port with `restartOnDisconnect="true"`, so one session catches every process the service spawns. `debug attach NAME` writes the port file, opens the project and starts the session; `debug detach NAME` removes the file first, then stops the session through `idectl_run_stop`. Stop it only that way: the debugger API's stop is treated as a dropped connection and the session reconnects. Spawned processes pause at start until a debugger connects, so always detach.
 
-To debug a browser without a session, either `open PATH --url URL` and start the returned configuration, then pass its `browser.endpoint` as `debugEndpoint` to T3 `preview_open`; or open a T3 debug browser first and pass its endpoint to `open PATH --url URL --attach ENDPOINT`.
+To debug a browser without a session, use `open PATH --url URL` and start the returned configuration, then pass its `browser.endpoint` as `debugEndpoint` to T3 `preview_open`. The IDE owns the JavaScript Debug session. Chrome remote attach uses an exclusive debugger channel and is rejected: sharing that connection with browser automation can leave stale suspension frames that cannot evaluate expressions.
 `ready PATH --url URL` checks each stage through the app's first render, using the frontend's `mounted` expression. It proves rendered content, not authentication or backend readiness.
 `test browser --ide webstorm --project PROJECT --url URL` reloads the app and exercises a breakpoint, inspection and a step; it needs a running session with no enabled breakpoints and resumes it afterwards.

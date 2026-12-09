@@ -161,16 +161,15 @@ export function browser(
   url: string,
   attach?: string,
 ) {
+  if (attach)
+    throw new Error("Browser debugging requires an IDE-owned JavaScript Debug session. Open with --url, start the browser configuration, then attach the preview to the returned endpoint. Chrome remote attach uses an exclusive debugger channel and cannot share browser automation.")
   const page = new URL(url)
   if (!["http:", "https:"].includes(page.protocol)) throw new Error("Browser debugging requires an HTTP(S) URL")
   const mapped = mappings(root, component, url, embedded(root, component))
   const dir = path.join(project, ".idea/runConfigurations")
   fs.mkdirSync(dir, { recursive: true })
   const file = path.join(dir, `${needFrontend().browser.replace(/[^A-Za-z0-9]+/g, "_")}.xml`)
-  const target = attach ? address(attach) : undefined
-  const type = target
-    ? `type="ChromiumRemoteDebugType" host="${xml(target.hostname.replace(/^\[|\]$/g, ""))}" port="${target.port}"`
-    : `type="JavascriptDebugType" uri="${xml(page.href)}" useFirstLineBreakpoints="false" useTemporaryUserDataDir="true"`
+  const type = `type="JavascriptDebugType" uri="${xml(page.href)}" useFirstLineBreakpoints="false" useTemporaryUserDataDir="true"`
   const text = `<component name="ProjectRunConfigurationManager"><configuration default="false" name="${xml(needFrontend().browser)}" ${type}>${mapped.map(([url, file]) => `<mapping url="${xml(url)}" local-file="${xml(file)}"/>`).join("")}<method v="2"/></configuration></component>`
   return save(file, text)
 }
