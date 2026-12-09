@@ -150,6 +150,19 @@ export function checks(debug: ReturnType<typeof debuggerClient>, opts: { project
     }
   }
 
+  async function settled() {
+    const until = Date.now() + 60_000
+    while (true) {
+      const ready = await readiness(needFrontend().project)
+      const stages = Object.entries(ready.stages).filter(([key]) => key !== "app")
+      if (ready.browser && stages.every(([, value]) => value.ok)) return ready
+      if (stages.some(([key, value]) => ["ide", "project", "session", "breakpoint"].includes(key) && !value.ok)
+        || Date.now() >= until)
+        throw new Error(`Browser is not ready: ${JSON.stringify(ready.stages)}`)
+      await Bun.sleep(500)
+    }
+  }
+
   async function browserSmoke() {
     if (!url) throw new Error("test browser requires --url")
     if (!cfg.test?.browser) throw new Error("test browser requires test.browser in the project config")
@@ -158,9 +171,8 @@ export function checks(debug: ReturnType<typeof debuggerClient>, opts: { project
     if (!project || path.resolve(project) !== web.project) throw new Error(`test browser requires --project ${web.project}`)
     const ide = await endpoint()
     if (ide.id !== "webstorm") throw new Error("test browser requires WebStorm")
-    const ready = await readiness(needFrontend().project)
-    if (!ready.browser || Object.entries(ready.stages).some(([key, value]) => key !== "app" && !value.ok))
-      throw new Error(`Browser is not ready: ${JSON.stringify(ready.stages)}`)
+    const ready = await settled()
+    if (!ready.browser) throw new Error("Browser endpoint is unavailable")
     const browser = ready.browser
     const sessions = rows(await tool(ide, "list_debug_sessions"), "sessions")
       .filter((item) => item.runConfigurationName === needFrontend().browser && ["running", "paused"].includes(String(item.state)))
