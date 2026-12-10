@@ -17,7 +17,7 @@ Command-line control of JetBrains IDE debugging for agents and scripts: open pro
 - `state`: per-checkout state directory.
 - `preflight` (optional): command that must exit 0 before the environment is touched.
 - `hooks.runtime` (optional): reads `{service, configuration, port, dir, paths, env}` as JSON on stdin and prints the final environment object. Progress goes to stderr; it may write its phase to `$IDECTL_PHASE`.
-- `hooks.login` (optional): reads `IDECTL_URL` and prints `{"cookies":[{"name","value"}]}` for the managed browser.
+- `hooks.login` (optional): reads `IDECTL_URL` and prints `{"cookies":[{"name","value"}],"verify":"/session"}` for the managed browser. The same-origin verify path must return a successful HTTP status only for a signed-in session.
 - `adapter`: the environment the local processes join.
 - `frontend` (optional) and `services`: run configuration name, IDE project path, health path, port variable, workload and routing `mode`. Each service also names its `ide`: `rustrover` runs a built Rust `binary`; `webstorm` runs a Node or Bun run configuration (no `binary`), whose process idectl recognises by its working directory inside the project; `android-studio` runs a Dart or Flutter run configuration.
 - Omit `frontend` when there is no browser-hosted app (a mobile app, a server-only project); managed sessions (`debug up`) and browser checks then report that they need one. With the `none` adapter the routing fields (`workload`, `container`, `agent`, `mode`) may be omitted, and so may `health` and `port` for a process that serves nothing.

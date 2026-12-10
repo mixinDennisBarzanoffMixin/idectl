@@ -12,11 +12,14 @@ export async function login(endpoint: string, url: string) {
   if (!object(value) || !Array.isArray(value.cookies) || !value.cookies.length ||
       !value.cookies.every((row) => object(row) && typeof row.name === "string" && row.name && typeof row.value === "string"))
     throw new Error("Login hook must print {\"cookies\":[{\"name\",\"value\"}]}")
-  await inject(endpoint, url, value.cookies as Cookie[])
+  if (typeof value.verify !== "string" || !value.verify.startsWith("/") || value.verify.startsWith("//"))
+    throw new Error("Login hook must provide a same-origin verify path")
+  await inject(endpoint, url, value.cookies as Cookie[], value.verify)
   return { ok: true, cookies: value.cookies.length }
 }
 
-export async function inject(endpoint: string, url: string, cookies: Cookie[]) {
+export async function inject(endpoint: string, url: string, cookies: Cookie[], verify: string) {
+  if (!verify.startsWith("/") || verify.startsWith("//")) throw new Error("Login verification must use a same-origin path")
   const base = new URL(endpoint)
   if (base.protocol !== "http:" || !["127.0.0.1", "localhost", "[::1]"].includes(base.hostname) || !base.port)
     throw new Error("Browser endpoint must be a verified loopback listener")
@@ -30,9 +33,10 @@ export async function inject(endpoint: string, url: string, cookies: Cookie[]) {
   const target = new URL(pages[0].webSocketDebuggerUrl)
   if (target.protocol !== "ws:" || target.hostname !== base.hostname || target.port !== base.port)
     throw new Error("Browser page endpoint does not match the verified listener")
+  const until = Date.now() + 30000
   await new Promise<void>((resolve, reject) => {
     const ws = new WebSocket(target.href)
-    const timer = setTimeout(() => { ws.close(); reject(new Error("Browser login timed out")) }, 5000)
+    const timer = setTimeout(() => { ws.close(); reject(new Error("Browser did not accept cookies and navigation within 30 seconds")) }, 30000)
     const fail = () => { clearTimeout(timer); ws.close(); reject(new Error("Browser login failed")) }
     ws.addEventListener("error", fail, { once: true })
     ws.addEventListener("open", () => ws.send(JSON.stringify({ id: 1, method: "Network.setCookies", params: {
@@ -47,14 +51,34 @@ export async function inject(endpoint: string, url: string, cookies: Cookie[]) {
       if (row.id === 2) { clearTimeout(timer); ws.close(); resolve() }
     })
   })
-  const until = Date.now() + 5000
   while (Date.now() < until) {
-    const response = await fetch(new URL("/json/list", base), { signal: AbortSignal.timeout(3000) })
+    const response = await fetch(new URL("/json/list", base), { signal: AbortSignal.timeout(Math.min(3000, until - Date.now())) })
     if (!response.ok) throw new Error(`Browser target list returned HTTP ${response.status}`)
     const rows: unknown = await response.json()
     if (!Array.isArray(rows)) throw new Error("Browser target list is invalid")
-    if (rows.some((row) => object(row) && row.type === "page" && typeof row.url === "string" && row.url.startsWith(new URL(url).origin + "/"))) return
+    const page = rows.find((row) => object(row) && row.type === "page" && typeof row.url === "string" && row.url.startsWith(new URL(url).origin + "/"))
+    if (object(page) && typeof page.webSocketDebuggerUrl === "string") {
+      const socket = new URL(page.webSocketDebuggerUrl)
+      if (socket.protocol !== "ws:" || socket.hostname !== base.hostname || socket.port !== base.port) throw new Error("Browser page endpoint does not match the verified listener")
+      const signed = await new Promise<boolean>((resolve) => {
+        const ws = new WebSocket(socket.href)
+        const timer = setTimeout(() => { ws.close(); resolve(false) }, Math.min(3000, until - Date.now()))
+        ws.addEventListener("error", () => { clearTimeout(timer); resolve(false) }, { once: true })
+        ws.addEventListener("open", () => ws.send(JSON.stringify({ id: 1, method: "Runtime.evaluate", params: {
+          expression: `fetch(${JSON.stringify(verify)}, {credentials:'same-origin',redirect:'manual'}).then(r => r.ok).catch(() => false)`,
+          awaitPromise: true, returnByValue: true,
+        } })))
+        ws.addEventListener("message", (event) => {
+          if (typeof event.data !== "string") return
+          const row: unknown = JSON.parse(event.data)
+          if (!object(row) || row.id !== 1) return
+          clearTimeout(timer); ws.close()
+          resolve(object(row.result) && object(row.result.result) && row.result.result.value === true)
+        })
+      })
+      if (signed) return
+    }
     await Bun.sleep(100)
   }
-  throw new Error("Authenticated browser did not open the application")
+  throw new Error("Browser did not reach a signed-in session within 30 seconds")
 }

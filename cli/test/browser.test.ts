@@ -22,11 +22,13 @@ test("groups repeated errors without exposing their text or URLs", () => {
 
 test.skipIf(!Bun.which("chromium"))("observes an actual browser before and after the app mounts", async () => {
   const state = { mounted: false, authenticated: false }
+  const ready = Date.now() + 6500
   const server = Bun.serve({
     hostname: "127.0.0.1",
     port: 0,
     fetch(req) {
       if (req.headers.get("cookie")?.includes("session=test-session")) state.authenticated = true
+      if (new URL(req.url).pathname === "/verify") return new Response(null, { status: state.authenticated && Date.now() >= ready ? 200 : 401 })
       if (new URL(req.url).pathname === "/state") return Response.json(state)
       return new Response(`<!doctype html><div id="root"></div><script>
         setInterval(async () => {
@@ -46,7 +48,8 @@ test.skipIf(!Bun.which("chromium"))("observes an actual browser before and after
     while (!fs.existsSync(file) && Date.now() < deadline) await Bun.sleep(50)
     if (!fs.existsSync(file)) throw new Error("Chromium did not start its debug endpoint")
     const endpoint = `http://127.0.0.1:${fs.readFileSync(file, "utf8").split("\n")[0]}`
-    await inject(endpoint, url, [{ name: "session", value: "test-session" }])
+    await inject(endpoint, url, [{ name: "session", value: "test-session" }], "/verify")
+    expect(Date.now()).toBeGreaterThanOrEqual(ready)
     const limit = Date.now() + 3000
     while (!state.authenticated && Date.now() < limit) await Bun.sleep(50)
     expect(state.authenticated).toBe(true)
@@ -75,4 +78,4 @@ test.skipIf(!Bun.which("chromium"))("observes an actual browser before and after
     server.stop(true)
     fs.rmSync(dir, { recursive: true, force: true })
   }
-}, 10000)
+}, 15000)
