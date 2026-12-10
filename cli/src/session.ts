@@ -288,13 +288,9 @@ async function worker(name: string, cleanup: boolean) {
       return
     }
     const live = async () => (await sessions(project)).find((row) => field(row, ["id", "sessionId"]) === item.id && ["running", "paused"].includes(String(row.state)))
-    if (key === "browser") {
-      // A browser that never exposed its endpoint, and whose session is gone, has nothing left to close.
-      if (typeof item.endpoint === "string" && typeof item.pid === "number" && typeof item.token === "string")
-        await closeBrowser(item.endpoint, item.pid, item.token)
-      else if (await live())
-        throw new Error("Owned browser has no process identity; inspect WebStorm browser sessions before cleanup")
-    }
+    // A browser without a recorded process identity is stopped through its owned IDE session below.
+    if (key === "browser" && typeof item.endpoint === "string" && typeof item.pid === "number" && typeof item.token === "string")
+      await closeBrowser(item.endpoint, item.pid, item.token)
     if (await live()) {
       const ide = await debug.endpoint()
       if (key !== "browser") {
