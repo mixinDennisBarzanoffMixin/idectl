@@ -3,7 +3,7 @@ import path from "node:path"
 import fs from "node:fs"
 import os from "node:os"
 import { browsers } from "../src/discovery"
-import { address, browser, prepare, scope } from "../src/project"
+import { browser, prepare, scope } from "../src/project"
 import { rows, record, recorded, selection } from "../src/core"
 import { wait, enqueue, recover } from "../src/job"
 import { context } from "../src/session"
@@ -307,22 +307,17 @@ test("maps browser source URLs to this checkout without changing the indexing sc
     expect(browser(root, component, project, "https://different.test/")).toBe(true)
     expect(fs.readFileSync(file, "utf8")).toContain('uri="https://different.test/"')
     expect(() => browser(root, component, project, "file:///tmp/frame.html")).toThrow("HTTP(S)")
-    browser(root, component, project, "https://preview.test/", "http://127.0.0.1:35139")
-    const attached = fs.readFileSync(file, "utf8")
-    expect(attached).toContain('type="ChromiumRemoteDebugType" host="127.0.0.1" port="35139"')
-    expect(attached).toContain(`url="https://preview.test/src" local-file="${component}/src"`)
-    expect(attached).not.toContain('uri=')
-    expect(browser(root, component, project, "https://preview.test/", "http://127.0.0.1:35140")).toBe(true)
-    expect(fs.readFileSync(file, "utf8")).toContain('port="35140"')
-    for (const url of ["http://example.test:35139", "http://127.0.0.1:0", "http://127.0.0.1:35139/path", "ws://127.0.0.1:35139"])
-      expect(() => address(url)).toThrow("loopback HTTP")
+    const before = fs.readFileSync(file, "utf8")
+    expect(() => browser(root, component, project, "https://preview.test/", "http://127.0.0.1:35139")).toThrow("exclusive debugger channel")
+    expect(fs.readFileSync(file, "utf8")).toBe(before)
+    expect(before).not.toContain("ChromiumRemoteDebugType")
   } finally {
     fs.rmSync(dir, { recursive: true, force: true })
   }
 })
 
 
-test("rejects a non-browser attach listener without sending it HTTP", async () => {
+test("rejects --attach before sending the listener HTTP", async () => {
   const calls: string[] = []
   const server = Bun.serve({
     hostname: "127.0.0.1",
@@ -336,7 +331,7 @@ test("rejects a non-browser attach listener without sending it HTTP", async () =
     const proc = Bun.spawn(["bun", cli, "open", path.join(example, "web"), "--url", "https://preview.test/", "--attach", `http://127.0.0.1:${server.port}`], { cwd: example, stdout: "pipe", stderr: "pipe" })
     const error = await new Response(proc.stderr).json()
     expect(await proc.exited).toBe(1)
-    expect(error.error).toContain("no probe sent")
+    expect(error.error).toContain("IDE-owned JavaScript Debug session")
     expect(calls).toHaveLength(0)
   } finally {
     server.stop(true)

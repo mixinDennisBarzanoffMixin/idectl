@@ -1,7 +1,7 @@
 import path from "node:path"
 import { scope } from "./project"
 import { inspect, mounted, reload, tab } from "./browser"
-import { root, object, attempt, rows, field, record } from "./core"
+import { root, object, attempt, rows, field } from "./core"
 import type { Endpoint } from "./core"
 import type { debuggerClient } from "./debugger"
 import { port, health as probe } from "./service"
@@ -96,9 +96,7 @@ export function checks(debug: ReturnType<typeof debuggerClient>, opts: { project
       }),
     ])
     const selected = runs?.ok ? rows(runs.value, "configurations").find((item) => item.name === needFrontend().browser) : undefined
-    const saved = await attempt(async () => await Bun.file(record(picked.project)).json() as unknown)
-    const matches = typeof selected?.description === "string" && selected.description.includes(new URL(url).href) ||
-      selected?.typeId === "ChromiumRemoteDebugType" && saved.ok && object(saved.value) && saved.value.url === new URL(url).href && typeof saved.value.endpoint === "string"
+    const matches = typeof selected?.description === "string" && selected.description.includes(new URL(url).href)
     const sessions = live?.ok ? rows(live.value, "sessions").filter((item) => item.runConfigurationName === needFrontend().browser && ["running", "paused"].includes(String(item.state))) : undefined
     const state = sessions?.length === 1 ? sessions[0].state : undefined
     const found = web?.ok ? await attempt(() => tab(web.value.endpoint, url)) : undefined

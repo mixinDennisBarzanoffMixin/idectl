@@ -137,23 +137,6 @@ export function prepare(value: ReturnType<typeof scope>) {
   }
 }
 
-export function address(url: string) {
-  const value = new URL(url)
-  if (
-    value.protocol !== "http:" ||
-    !["127.0.0.1", "localhost", "[::1]"].includes(value.hostname) ||
-    !value.port ||
-    Number(value.port) < 1 ||
-    value.pathname !== "/" ||
-    value.username ||
-    value.password ||
-    value.search ||
-    value.hash
-  )
-    throw new Error("Attach requires a loopback HTTP browser endpoint with an explicit port")
-  return value
-}
-
 export function browser(
   root: string,
   component: string,
