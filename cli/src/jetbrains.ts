@@ -98,7 +98,7 @@ export async function dispatch(ide: Endpoint, args: string[], opts: { project?: 
   const project = opts.project
   const timeout = opts.timeout
   const full = opts.full
-  const client = await native(ide)
+  let client = await native(ide)
   try {
     const tools = await client.tools()
     const action = args.shift()
@@ -236,6 +236,9 @@ export async function dispatch(ide: Endpoint, args: string[], opts: { project?: 
       const env = await runtime(values.configurationName)
       if (env) {
         if (selected.supportsDynamicLaunchOverrides !== true) throw new Error(`${values.configurationName} does not support per-launch environment overrides`)
+        // Runtime preparation can outlast the IDE’s idle MCP session. Reconnect before starting, never retry a launch.
+        await attempt(() => client.close())
+        client = await native(ide)
         values.envs = env
       }
       if (process.env.IDECTL_JOB) fs.writeFileSync(path.join(process.env.IDECTL_JOB, "phase"), "starting IDE", { mode: 0o600 })
