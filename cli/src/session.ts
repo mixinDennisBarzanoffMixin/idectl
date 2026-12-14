@@ -295,7 +295,7 @@ async function worker(name: string, cleanup: boolean) {
       const ide = await debug.endpoint()
       if (key !== "browser") {
         const args = ["--ide", "webstorm", "--project", project]
-        const runs = rows(await call(["jetbrains", "call", "idectl_run_status", "{}", ...args]), "runs")
+        const runs = rows(await call(["jetbrains", "call", "idectl_run_status", "{}", "--full", ...args]), "runs")
           .filter((row) => row.name === cfg && row.cancellable === true)
         if (runs.length !== 1 || typeof runs[0].id !== "string") throw new Error(`Cannot identify one owned ${cfg} execution to stop`)
         await call(["jetbrains", "call", "idectl_run_stop", JSON.stringify({ id: runs[0].id }), ...args])
