@@ -1,0 +1,345 @@
+import fs from "node:fs"
+import path from "node:path"
+import os from "node:os"
+import { root, object, command, parse } from "./core"
+import { cfg, service as find, known } from "./config"
+import { adapter } from "./adapter"
+import type { Service } from "./config"
+
+/**
+ * `catch FILE:LINE -- COMMAND`: stop a running service on one line, read it, let it go.
+ *
+ * The service is the process the environment's own build supervisor already compiled and started in its pod, so
+ * nothing is built, swapped or restarted: the debugger attaches to that process by its host PID (containers share
+ * the kernel), reads the pod's own binary and its debug info from the host-mounted target directory, and detaches.
+ */
+const ansi = /\x1b\[[0-9;]*[A-Za-z]/g
+const ns = cfg.adapter.type === "kubernetes" ? cfg.adapter.namespace : ""
+
+type Hit = {
+  file: string
+  line: number
+  function: string
+  thread: string
+  stack: string[]
+  library: number
+  locals: { name: string; type: string; value: string }[]
+  more: number
+  exprs: { expr: string; value: string }[]
+}
+
+class Refusal extends Error {
+  constructor(readonly kind: string, message: string, readonly detail?: string) {
+    super(message)
+  }
+}
+
+function round(ms: number) {
+  return `${(ms / 1000).toFixed(1)}s`
+}
+
+function runconfig(item: Service) {
+  return fs.readFileSync(path.join(root, ".run", `${item.configuration.replaceAll(" ", "_")}.run.xml`), "utf8")
+}
+
+/** The `cargo run` a service's IDE run configuration performs: its binary name. */
+function binary(item: Service) {
+  const match = /--bin (\S+)/.exec(/name="command" value="([^"]*)"/.exec(runconfig(item))?.[1] || "")
+  if (!match) throw new Error(`${item.configuration}: its run configuration names no binary`)
+  return match[1].replace(/"/g, "")
+}
+
+/** The Cargo workspace a service is built from. */
+function workspace(item: Service) {
+  const match = /name="workingDirectory" value="file:\/\/\$PROJECT_DIR\$\/([^"]*)"/.exec(runconfig(item))
+  if (!match) throw new Error(`${item.configuration}: its run configuration names no working directory`)
+  return path.join(root, match[1])
+}
+
+async function pod(item: Service) {
+  const list = parse(await command(["kubectl", "-n", ns, "get", "deployments,statefulsets", "-o", "json"], root, 8000))
+  const found = (object(list) && Array.isArray(list.items) ? list.items.filter(object) : []).find((row) => object(row.metadata) && row.metadata.name === item.workload)
+  if (!found || !object(found.spec) || !object(found.spec.template) || !object(found.spec.template.spec)) throw new Refusal("workload", `${item.workload} is not deployed in ${ns}`)
+  const spec = found.spec.template.spec
+  const containers = Array.isArray(spec.containers) ? spec.containers.filter(object) : []
+  const container = containers.find((row) => row.name === item.container)
+  if (!container || !Array.isArray(container.command)) throw new Refusal("workload", `${item.workload} has no ${item.container} container with a command`)
+  const supervisor = String(container.command.at(-1))
+  const mounts = Array.isArray(container.volumeMounts) ? container.volumeMounts.filter(object) : []
+  const target = mounts.find((row) => row.mountPath === "/target")
+  const volume = (Array.isArray(spec.volumes) ? spec.volumes.filter(object) : []).find((row) => target && row.name === target.name)
+  const host = volume && object(volume.hostPath) && typeof volume.hostPath.path === "string" ? volume.hostPath.path : undefined
+  if (!host) throw new Refusal("workload", `${item.workload} is not a development pod: it has no /target build directory on this machine`)
+  if (!object(found.spec.selector) || !object(found.spec.selector.matchLabels)) throw new Refusal("workload", `${item.workload} has no pod selector`)
+  const selector = Object.entries(found.spec.selector.matchLabels).map(([key, value]) => `${key}=${String(value)}`).join(",")
+  const pods = parse(await command(["kubectl", "-n", ns, "get", "pods", "-l", selector, "-o", "json"], root, 8000))
+  const live = (object(pods) && Array.isArray(pods.items) ? pods.items.filter(object) : []).filter((row) =>
+    object(row.status) && row.status.phase === "Running" && object(row.metadata) && !row.metadata.deletionTimestamp && typeof row.metadata.name === "string" && typeof row.metadata.uid === "string")
+  if (!live.length) throw new Refusal("pod", `${item.workload} has no running pod; check kubectl -n ${ns} get pods`)
+  const meta = live[0].metadata as Record<string, string>
+  return { name: meta.name, uid: meta.uid, container: item.container, supervisor, host }
+}
+
+/** The supervisor's own record of its build: phase, and the compiler errors when it failed. */
+async function supervised(at: Awaited<ReturnType<typeof pod>>) {
+  const text = await command(["kubectl", "-n", ns, "exec", at.name, "-c", at.container, "--", "cat", `/tmp/veritly-dev-${at.supervisor}/state.json`], root, 8000)
+  const state = parse(text)
+  if (!object(state)) throw new Refusal("supervisor", `${at.name} reports no build state`)
+  return state
+}
+
+function start(pid: number) {
+  const fields = fs.readFileSync(`/proc/${pid}/stat`, "utf8").split(") ")[1].split(" ")
+  return Number(fields[19])
+}
+
+/** The newest process running the pod's binary: containers are ordinary host processes, named by their command line. */
+function running(bin: string) {
+  const rows = fs.readdirSync("/proc").flatMap((name) => {
+    if (!/^\d+$/.test(name)) return []
+    try {
+      return fs.readFileSync(`/proc/${name}/cmdline`, "utf8").split("\0")[0] === `/target/debug/${bin}` ? [Number(name)] : []
+    } catch {
+      return []
+    }
+  })
+  return rows.sort((a, b) => start(b) - start(a))[0]
+}
+
+/** Where a workload's build directory is on this machine, remembered so a catch needs no cluster query. */
+async function where(item: Service) {
+  const file = path.join(cfg.state, "catch-targets.json")
+  const known: Record<string, { host: string; supervisor: string }> = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, "utf8")) : {}
+  const have = known[item.id]
+  if (have && fs.existsSync(have.host)) return have
+  const at = await pod(item)
+  known[item.id] = { host: at.host, supervisor: at.supervisor }
+  fs.mkdirSync(cfg.state, { recursive: true })
+  fs.writeFileSync(file, JSON.stringify(known))
+  return known[item.id]
+}
+
+/** Source files the pod's last build compiled, from Cargo's dependency file in the mounted target directory. */
+function sources(host: string, bin: string) {
+  const file = path.join(host, "debug", `${bin}.d`)
+  if (!fs.existsSync(file)) return []
+  return fs.readFileSync(file, "utf8").replaceAll("\\\n", " ").split(/(?<!\\) +/).slice(1)
+    .map((row) => row.replaceAll("\\ ", " ").trim().replace(/^\/workspace\//, `${root}/`))
+    .filter((row) => row.startsWith(root) && !row.includes("/target/") && !row.includes("/node_modules/"))
+}
+
+function newest(files: string[]) {
+  return files.reduce((max, file) => {
+    try { return Math.max(max, fs.statSync(file).mtimeMs) } catch { return max }
+  }, 0)
+}
+
+/** Which services' last builds compiled FILE. */
+async function owners(file: string) {
+  const target = path.resolve(root, file)
+  const all = Object.values(cfg.services).filter((item) => item.ide === "rustrover")
+  // The services built from the workspace that holds the file come first; a crate shared across workspaces needs every one.
+  const near = all.filter((item) => target.startsWith(`${workspace(item)}${path.sep}`))
+  const rust = near.length ? near : all
+  const found: Service[] = []
+  for (const item of rust) {
+    const dir = await where(item).then((row) => row.host, () => undefined)
+    if (!dir) continue
+    const d = path.join(dir, "debug", `${binary(item)}.d`)
+    if (fs.existsSync(d) && fs.readFileSync(d, "utf8").replaceAll("/workspace/", `${root}/`).includes(target)) found.push(item)
+  }
+  return found
+}
+
+function lldb() {
+  const found = [...new Bun.Glob(path.join(os.homedir(), ".local/opt/RustRover-*/bin/lldb/linux/x64/bin/lldb")).scanSync("/")].sort().at(-1)
+  if (!found) throw new Refusal("debugger", "RustRover's LLDB is not installed; run machine/setup ides")
+  return found
+}
+
+/** Wait for the pod's supervisor to have the current source built and running, saying why it has not. */
+async function ready(item: Service, bin: string, seconds: number, note: (text: string) => void) {
+  const until = Date.now() + seconds * 1000
+  const noted = { at: 0, text: "" }
+  const home = await where(item)
+  while (true) {
+    const built = path.join(home.host, "debug", bin)
+    const edited = newest(sources(home.host, bin)) > (fs.existsSync(built) ? fs.statSync(built).mtimeMs : 0) + 1000
+    const pid = running(bin)
+    // The files and the process answer the common case; the supervisor is asked only to explain why it is not.
+    if (!edited && pid) return { pid, built }
+    const at = await pod(item)
+    const state = await supervised(at)
+    const phase = String(state.phase)
+    if (phase === "failed") {
+      const errors = Array.isArray(state.errors) ? state.errors.map(String).join("\n") : ""
+      throw new Refusal("build", `${item.id} does not compile`, (errors || String(state.reason || state.error || "")).replace(ansi, "").trim().slice(0, 3000))
+    }
+    const text = phase !== "ready" ? `${item.id} is ${phase}: ${String(state.reason || "")}` : edited ? `${item.id} was edited after its running build; waiting for the pod to rebuild` : `${item.id} has no running process yet`
+    if (text !== noted.text || Date.now() - noted.at > 5000) {
+      note(text)
+      noted.text = text
+      noted.at = Date.now()
+    }
+    if (Date.now() > until) throw new Refusal("compiling", `${item.id} is still not running the current source after ${seconds}s (${text})`)
+    await Bun.sleep(1000)
+  }
+}
+
+/** One request through the environment's own address: 5xx here is "not reachable", not "the line never ran". */
+async function reach(item: Service) {
+  // A service with no single HTTP Service of its own (a mutual-TLS pool) has no address to probe.
+  const url = await adapter.url(item).then((row) => row, () => undefined)
+  if (!url) return undefined
+  const until = Date.now() + 10_000
+  const last = { text: "no answer" }
+  while (Date.now() < until) {
+    const res = await fetch(`${url}${item.health}`, { signal: AbortSignal.timeout(3000) }).then(
+      async (row) => ({ status: row.status, body: (await row.text()).slice(0, 300) }),
+      (err: unknown) => ({ error: err instanceof Error ? err.message : String(err) }),
+    )
+    // A 5xx the service itself wrote (its own not-ready answer) reached it; the mesh's "upstream connect error" did not.
+    if ("status" in res && (res.status < 500 || !/upstream connect error|no healthy upstream|connection refused|reset before headers/i.test(res.body))) return url
+    last.text = "status" in res ? `HTTP ${res.status} ${res.body.slice(0, 80)}` : res.error
+    await Bun.sleep(500)
+  }
+  throw new Refusal("unreachable", `${item.id} is running, but ${url}${item.health} through the environment answers ${last.text}; the line was not tried`)
+}
+
+function tracer(pid: number) {
+  const match = /^TracerPid:\s+(\d+)/m.exec(fs.readFileSync(`/proc/${pid}/status`, "utf8"))
+  return match ? Number(match[1]) : 0
+}
+
+export type Options = { specs: string[]; exprs: string[]; service?: string; timeout: number; ready: number; depth: number; cmd: string[] }
+
+export async function run(opts: Options) {
+  if (cfg.adapter.type !== "kubernetes") throw new Error("catch needs the kubernetes environment adapter")
+  const clock = Date.now()
+  const log = (text: string) => process_stderr(`[+${round(Date.now() - clock)}] ${text}`)
+  const points = opts.specs.map((spec) => {
+    const match = /^(.+):(\d+)$/.exec(spec)
+    if (!match) throw new Error(`${spec} is not FILE:LINE`)
+    return { file: path.resolve(root, match[1]), line: Number(match[2]) }
+  })
+  if (!opts.cmd.length) throw new Error("catch needs the command that makes the line run: catch FILE:LINE -- COMMAND ...")
+  const item = await (async () => {
+    if (opts.service) {
+      if (!known(opts.service)) throw new Error(`Unknown service ${opts.service}`)
+      return find(opts.service)
+    }
+    const found = await owners(points[0].file)
+    // A crate shared by several services belongs, for this purpose, to the one built from the workspace that holds the file.
+    const home = found.filter((row) => points[0].file.startsWith(`${workspace(row)}${path.sep}`))
+    if (found.length === 1) return found[0]
+    if (home.length === 1) return home[0]
+    if (!found.length) throw new Refusal("service", `No running service compiled ${points[0].file}; pass --service NAME (${Object.values(cfg.services).filter((row) => row.ide === "rustrover").map((row) => row.id).join(", ")})`)
+    throw new Refusal("service", `${points[0].file} is compiled into ${found.map((row) => row.id).join(" and ")}; pass --service NAME`)
+  })()
+  const bin = binary(item)
+  log(`${item.id}: waiting for ${item.workload} to run the current source`)
+  const target = await ready(item, bin, opts.ready, log)
+  const url = await reach(item)
+  const other = tracer(target.pid)
+  if (other) throw new Refusal("busy", `${item.id} (pid ${target.pid}) is already being debugged by pid ${other}; finish or stop that session first`)
+  log(`${item.id}: pid ${target.pid}, attaching`)
+
+  const dir = path.join(cfg.state, "catch")
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 })
+  const id = crypto.randomUUID().slice(0, 8)
+  const config = path.join(dir, `${id}.json`)
+  const finish = path.join(dir, `${id}.finish`)
+  fs.writeFileSync(config, JSON.stringify({
+    pid: target.pid, root, binary: target.built, breakpoints: points, exprs: opts.exprs, finish, timeout: opts.timeout, grace: 2,
+    trace: process_env().IDECTL_TRACE, depth: opts.depth, width: 8, size: 160, frames: 8, locals: 30,
+    settings: ["settings set symbols.enable-lldb-index-cache true", "settings set target.preload-symbols false", `settings set target.source-map /workspace ${root}`],
+  }), { mode: 0o600 })
+  const helper = path.join(import.meta.dir, "..", "lldb")
+  const proc = Bun.spawn(["sudo", "-n", lldb(), "-b", "-o", `script import sys; sys.path.insert(0, ${JSON.stringify(helper)}); import catch; catch.run(${JSON.stringify(config)})`], { stdin: "ignore", stdout: "pipe", stderr: "pipe" })
+  const err = new Response(proc.stderr).text()
+  const state: { hit?: Hit; command?: ReturnType<typeof Bun.spawn>; output: string; result?: string; failed?: string; breakpoints: { id: number; locations: number }[]; timing: Record<string, number> } = { output: "", breakpoints: [], timing: {} }
+  const decoder = new TextDecoder()
+  const buffer = { text: "" }
+  const handle = (row: Record<string, unknown>) => {
+    if (row.event === "attached") { state.timing.attach = Number(row.seconds); log(`attached in ${row.seconds}s`) }
+    if (row.event === "breakpoints" && Array.isArray(row.rows)) {
+      state.breakpoints = row.rows.filter(object).map((item) => ({ id: Number(item.id), locations: Number(item.locations) }))
+      log(`breakpoints: ${state.breakpoints.map((item) => `${item.locations} location${item.locations === 1 ? "" : "s"}`).join(", ")}`)
+    }
+    if (row.event === "failed") state.failed = String(row.error)
+    if (row.event === "exited") state.result = "exited"
+    if (row.event === "hit") state.hit = row as unknown as Hit
+    if (row.event === "done") state.result = String(row.result)
+    if (row.event === "ready") {
+      state.timing.ready = Date.now() - clock
+      log(`breakpoint armed; running: ${opts.cmd.join(" ")}`)
+      const argv = opts.cmd.length === 1 && /\s/.test(opts.cmd[0]) ? ["sh", "-c", opts.cmd[0]] : opts.cmd
+      const child = Bun.spawn(argv, { cwd: root, stdin: "ignore", stdout: "pipe", stderr: "pipe", env: { ...process_env(), IDECTL_URL: url || "", IDECTL_HEALTH: item.health || "", IDECTL_SERVICE: item.id } })
+      state.command = child
+      const keep = async (stream: ReadableStream<Uint8Array>) => {
+        for await (const part of stream) state.output = (state.output + decoder.decode(part)).slice(-4000)
+      }
+      void keep(child.stdout)
+      void keep(child.stderr)
+      void child.exited.then(() => fs.writeFileSync(finish, ""))
+    }
+  }
+  for await (const part of proc.stdout) {
+    buffer.text += decoder.decode(part)
+    const lines = buffer.text.split("\n")
+    buffer.text = lines.pop() || ""
+    for (const line of lines) {
+      if (!line.startsWith("{")) continue
+      const row: unknown = JSON.parse(line)
+      if (object(row)) handle(row)
+    }
+  }
+  const code = await proc.exited
+  const stderr = (await err).trim()
+  const took = await Promise.race([state.command ? state.command.exited : Promise.resolve(undefined), Bun.sleep(15_000).then(() => "running" as const)])
+  if (took === "running") state.command?.kill()
+  fs.rmSync(config, { force: true })
+  fs.rmSync(finish, { force: true })
+  return { item, point: points[0], points, state, code, stderr, took, clock, url }
+}
+
+const process_stderr = (text: string) => void Bun.write(Bun.stderr, `${text}\n`)
+const process_env = () => globalThis.process.env as Record<string, string>
+
+export function report(out: Awaited<ReturnType<typeof run>>) {
+  const where = `${path.relative(root, out.point.file)}:${out.point.line}`
+  const elapsed = round(Date.now() - out.clock)
+  const status = out.took === "running" ? "still running (stopped by catch)" : `exit ${String(out.took)}`
+  const lines: string[] = []
+  if (out.state.failed || !out.state.timing.ready) {
+    const why = out.state.failed || out.stderr.split("\n").filter(Boolean).slice(-3).join(" ")
+    lines.push(`catch failed: the debugger could not attach to ${out.item.id}: ${why || `lldb exited ${out.code}`}`)
+    if (/sudo/.test(out.stderr)) lines.push("The pod's process belongs to another user; attaching needs passwordless sudo (machine/setup).")
+    return { ok: false, text: lines.join("\n") }
+  }
+  const unresolved = out.state.breakpoints.filter((row) => row.locations === 0)
+  if (out.state.hit) {
+    const hit = out.state.hit
+    lines.push(`HIT ${path.relative(root, hit.file)}:${hit.line} in ${hit.function} (thread ${hit.thread}) after ${elapsed}`)
+    lines.push("stack:")
+    hit.stack.forEach((row, index) => lines.push(`  #${index} ${row.replace("/workspace/", "").replace(`${root}/`, "")}`))
+    if (hit.library) lines.push(`  (+ ${hit.library} library frames)`)
+    lines.push("locals:")
+    hit.locals.forEach((row) => lines.push(`  ${row.name}: ${row.type} = ${row.value}`))
+    if (hit.more) lines.push(`  … ${hit.more} more`)
+    if (hit.exprs.length) {
+      lines.push("expressions:")
+      hit.exprs.forEach((row) => lines.push(`  ${row.expr} = ${row.value}`))
+    }
+    lines.push(`resumed; breakpoint removed; command ${status}`)
+    return { ok: true, text: lines.join("\n") }
+  }
+  if (out.state.result === "exited") return { ok: false, text: `${out.item.id} exited while waiting for ${where}` }
+  if (unresolved.length)
+    return { ok: false, text: `no code at ${where} in the running ${out.item.id} binary: the line is not executable code, or belongs to a crate that binary does not use. Nothing was caught; command ${status}.` }
+  if (out.state.result === "never_hit")
+    return { ok: false, text: `never hit: the command finished (${status}) and ${where} did not run in ${out.item.id} (the breakpoint was armed on ${out.state.breakpoints.length} location set${out.state.breakpoints.length === 1 ? "" : "s"}; ${out.url ? `${out.url} was reachable` : "no HTTP address to probe"}). Output tail:\n${out.state.output.trim().split("\n").slice(-6).join("\n")}` }
+  return { ok: false, text: `timed out after ${elapsed}: ${where} did not run while the command ran (command ${status})` }
+}
+
+export { Refusal }

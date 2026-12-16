@@ -29,6 +29,16 @@ Kubernetes launches reuse the persistent Telepresence connection after checking 
 
 To trigger and track a request across a breakpoint, run `debug request NAME /PATH`. It returns an ID immediately; inspect the pause, resume, then `wait request ID --json` reads that response. Requests are GETs and stay pending while the session is active; `--timeout` sets a limit up to 60s.
 
+## Catch a line in a running service
+
+`catch FILE:LINE [--expr EXPR]... [--service NAME] [--timeout SECONDS] [--ready SECONDS] -- COMMAND...` stops a Rust service on one line while COMMAND runs. It does not start, build, swap or route anything: a development pod's build supervisor already compiled the service and runs it, and containers are ordinary processes on the host, so `catch` finds the pod's process by its command line, reads the pod's binary and debug info from the host-mounted target directory, attaches the IDE's bundled LLDB as root (`sudo -n`; the process belongs to the pod's user) and detaches when done. `$IDECTL_URL` and `$IDECTL_HEALTH` give COMMAND the service's address. Source paths are mapped from the pod's `/workspace` to the checkout.
+
+It prints the hit (`file:line`, function, thread), the application stack with a count of library frames, locals and each `--expr`. Values are read through the Rust pretty-printers of the toolchain that built the process: `String`, `Vec`, `Option`, `HashMap` show their contents, `Arc`/`Rc` and references show what they hold, to a depth of 3 (`--depth`), 8 children and 160 characters; names and types that look like secrets (token, password, credential, cookie, key, session id, env) and values that look like keys or credentials print `<redacted>`.
+
+Failures say which thing happened: `still compiling` (the pod's supervisor has not built the current source; `--ready` bounds the wait), `build failed` with the rendered compiler errors, `service not reachable` (the service's address answers 5xx from the mesh, not from the service), `busy` (another debugger is attached), `no code at FILE:LINE` (not executable code in that binary), `never hit` (the command finished and the line did not run) and `timed out`. Nothing is left behind: the breakpoint is removed and the process continues even when the command fails; `--timeout` bounds how long the process can be held. A line that a probe also reaches (`/readyz`) can be hit by the probe: pick one your request reaches, or narrow it with a condition in the code under test.
+
+A shared crate is compiled into several services; the one built from the workspace that holds the file wins, otherwise pass `--service`. Node services and browser code are not attached this way: use the managed sessions below.
+
 ## Services without a session
 
 Use the CLI to launch services: the IDE's Run button does not apply the environment, file-backed credentials or routing.

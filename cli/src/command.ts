@@ -24,6 +24,36 @@ import { keep, install, uninstall } from "./keep"
 
 const args = process.argv.slice(2)
 
+if (args[0] === "catch") {
+  // Everything after `--` is the user's command; none of it is idectl's to parse.
+  const { run, report, Refusal } = await import("./catch")
+  const split = args.indexOf("--")
+  const head = split < 0 ? args.slice(1) : args.slice(1, split)
+  const opts = { specs: [] as string[], exprs: [] as string[], service: undefined as string | undefined, timeout: 60, ready: 120, depth: 3, cmd: split < 0 ? [] : args.slice(split + 1) }
+  for (let at = 0; at < head.length; at++) {
+    const word = head[at]
+    const value = () => {
+      const next = head[++at]
+      if (next === undefined) throw new Error(`${word} requires a value`)
+      return next
+    }
+    if (word === "--expr") opts.exprs.push(value())
+    else if (word === "--service") opts.service = value()
+    else if (word === "--timeout") opts.timeout = Number(value())
+    else if (word === "--ready") opts.ready = Number(value())
+    else if (word === "--depth") opts.depth = Number(value())
+    else if (word.startsWith("--")) throw new Error(`catch: unknown option ${word}; usage: catch FILE:LINE [FILE:LINE...] [--expr EXPR]... [--service NAME] [--timeout SECONDS] [--ready SECONDS] -- COMMAND...`)
+    else opts.specs.push(word)
+  }
+  if (!opts.specs.length) throw new Error("usage: catch FILE:LINE [--expr EXPR]... -- COMMAND...")
+  const done = await run(opts).then(report, (err: unknown) => {
+    if (err instanceof Refusal) return { ok: false, text: `catch: ${err.kind === "build" ? "build failed" : err.kind === "compiling" ? "still compiling" : err.kind === "unreachable" ? "service not reachable" : err.kind}: ${err.message}${err.detail ? `\n${err.detail}` : ""}` }
+    throw err
+  })
+  process.stdout.write(`${done.text}\n`)
+  process.exit(done.ok ? 0 : 1)
+}
+
 function option(name: string) {
   const inline = args.findIndex((arg) => arg.startsWith(`${name}=`))
   if (inline !== -1) return args.splice(inline, 1)[0].slice(name.length + 1)
@@ -109,6 +139,7 @@ ${bin} debug commands [TOOL] | TOOL [JSON|-]
 ${bin} mcp tools | call TOOL [JSON|-]
 ${bin} jetbrains tools [FILTER] | schema TOOL | call TOOL [JSON|-] [--timeout SECONDS]
 ${bin} jetbrains status | configs | output [SESSION] | tree PATH [DEPTH]   (tree: expand a paused value, e.g. self.source 4)
+${bin} catch FILE:LINE [--expr EXPR]... [--service NAME] [--timeout SECONDS] -- COMMAND...   (attach to the running pod's process, stop on the line while COMMAND runs, print stack and locals, resume)
 ${bin} test breakpoint
 ${bin} test browser --project PATH --url URL
 

@@ -38,6 +38,10 @@ Replace-mode services only start through `idectl debug up NAME`, which owns the 
 
 A component with a `pubspec.yaml` opens in Android Studio. Every member of a pub workspace shares one generated IDE project rooted at the workspace, with the Dart SDK taken from the Flutter (or Dart) on `PATH`. Android Studio does not bundle the MCP Server plugin or the debugger: idectl installs both from the Marketplace with the IDE's own `installPlugins` while the IDE is stopped. Run configurations in `.run` of type `DartCommandLineRunConfigurationType`, `FlutterRunConfigurationType` and `DartTestRunConfigurationType` are copied into the project. `debug start NAME`, `breakpoint set FILE.dart LINE`, `debug wait|vars|eval|resume --service NAME` then work as for other IDEs.
 
+## Catch
+
+`cli/src/catch.ts` finds a development pod's process (its supervisor state in `/tmp/veritly-dev-NAME/state.json`, its build directory from the Deployment's `/target` hostPath, its PID from `/proc`) and drives `cli/lldb/catch.py` inside the IDE's bundled LLDB: attach, arm breakpoints, continue, read the stopped frame, detach. See docs/debugging.md.
+
 ## Use
 
 ```sh
