@@ -22,7 +22,8 @@ export type Ide = (typeof ideIds)[number]
 /** Rust services run a built binary in RustRover; Node and Bun services run a WebStorm configuration and Dart and Flutter services an Android Studio one, neither with a binary. */
 export type Service = Target & { ide: Ide; binary?: string; container: string; /** Env-file variable naming the device a Flutter configuration launches on. */ device?: string; /** File the service's Dart VM writes its service URI to (--write-service-info), so debug reload can hot-reload it. */ vmService?: string }
 export type Mount = { project: string; path: string }
-export type Frontend = Target & { browser: string; url: string; mounted: string; mounts: Mount[] }
+/** `bridge` is the file a running desktop shell writes its loopback debug address and token to; `catch` attaches there. */
+export type Frontend = Target & { browser: string; url: string; mounted: string; mounts: Mount[]; bridge?: string }
 export type Kubernetes = { type: "kubernetes"; namespace: string; skip: string[]; manager?: { namespace: string; release: string } }
 /** A debugger-attach configuration for processes the services spawn themselves; `file` holds the inspect port the spawner reads. */
 export type Attach = { project: string; configuration: string; port: string; file: string; service?: string }
@@ -153,6 +154,7 @@ export function load(dir: string): Config {
           url: text(front.url, "frontend.url"),
           mounted: text(front.mounted, "frontend.mounted"),
           mounts: mounts(front.mounts),
+          ...(front.bridge !== undefined && { bridge: text(front.bridge, "frontend.bridge") }),
         }
       : undefined,
     services: Object.fromEntries(Object.entries(services).map(([id, value]) => {
