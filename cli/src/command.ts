@@ -28,7 +28,7 @@ if (args[0] === "catch") {
   // Everything after `--` is the user's command; none of it is idectl's to parse.
   const split = args.indexOf("--")
   const head = split < 0 ? args.slice(1) : args.slice(1, split)
-  const opts = { specs: [] as string[], exprs: [] as string[], match: undefined as string | undefined, service: undefined as string | undefined, cdp: undefined as string | undefined, target: undefined as string | undefined, script: undefined as string | undefined, when: undefined as string | undefined, timeout: 60, ready: 120, depth: 3, cmd: split < 0 ? [] : args.slice(split + 1) }
+  const opts = { throw: false, specs: [] as string[], exprs: [] as string[], match: undefined as string | undefined, service: undefined as string | undefined, cdp: undefined as string | undefined, target: undefined as string | undefined, script: undefined as string | undefined, when: undefined as string | undefined, timeout: 60, ready: 120, depth: 3, cmd: split < 0 ? [] : args.slice(split + 1) }
   for (let at = 0; at < head.length; at++) {
     const word = head[at]
     const value = () => {
@@ -39,6 +39,7 @@ if (args[0] === "catch") {
     if (word === "--expr") opts.exprs.push(value())
     else if (word === "--service") opts.service = value()
     else if (word === "--match") opts.match = value()
+    else if (word === "--throw") opts.throw = true
     else if (word === "--cdp") opts.cdp = value()
     else if (word === "--target") opts.target = value()
     else if (word === "--script") opts.script = value()
@@ -46,12 +47,12 @@ if (args[0] === "catch") {
     else if (word === "--timeout") opts.timeout = Number(value())
     else if (word === "--ready") opts.ready = Number(value())
     else if (word === "--depth") opts.depth = Number(value())
-    else if (word.startsWith("--")) throw new Error(`catch: unknown option ${word}; usage: catch FILE:LINE [FILE:LINE...] [--expr EXPR]... [--match TEXT] [--service NAME] [--cdp URL] [--target TEXT] [--script URL_REGEX] [--when EXPR] [--timeout SECONDS] [--ready SECONDS] -- COMMAND...`)
+    else if (word.startsWith("--")) throw new Error(`catch: unknown option ${word}; usage: catch FILE:LINE [FILE:LINE...] [--expr EXPR]... [--match TEXT] [--throw] [--service NAME] [--cdp URL] [--target TEXT] [--script URL_REGEX] [--when EXPR] [--timeout SECONDS] [--ready SECONDS] -- COMMAND...`)
     else opts.specs.push(word)
   }
-  if (!opts.specs.length) throw new Error("usage: catch FILE:LINE [--expr EXPR]... -- COMMAND...")
+  if (!opts.specs.length && !opts.throw) throw new Error("usage: catch FILE:LINE [--expr EXPR]... -- COMMAND...   or   catch --throw [--service NAME | --cdp URL] -- COMMAND...")
   // Browser and Node code is stopped through the running page's own debugger; a Rust service through its pod's process.
-  const web = opts.specs.every((spec) => /\.(?:[cm]?[jt]sx?)(?::\d+)$/.test(spec))
+  const web = opts.throw ? !opts.service : opts.specs.every((spec) => /\.(?:[cm]?[jt]sx?)(?::\d+)$/.test(spec))
   const done = web
     ? await import("./catch-web").then(({ run, report, Refusal }) =>
         run(opts).then(report, (err: unknown) => {
@@ -290,7 +291,9 @@ export async function main() {
     print(value)
     return value.ok ? 0 : 2
   }
+  const gone = (what: string) => { throw new Error(`${what} was removed: it built a second copy of the service and swapped it in with Telepresence (87 s to 6 min). Stop a running service with ${name} catch FILE:LINE -- COMMAND (docs/debugging.md)`) }
   if (group === "route" || group === "unroute") {
+    gone(`${group}`)
     const name = args.shift()
     if (!name || args.length) throw new Error(`${group} expects frontend|${names}`)
     const item = name === "frontend" ? needFrontend() : find(name)
@@ -368,6 +371,7 @@ export async function main() {
       return 0
     }
     if (action === "up" || action === "down") {
+      gone(`debug ${action}`)
       const name = args.shift()
       if (!name || args.length) throw new Error(`debug ${action} requires one service name`)
       print(action === "up" ? sessionUp(name) : sessionDown(name))
@@ -385,6 +389,7 @@ export async function main() {
       return 0
     }
     const rust = action && ["start", "cancel", "recover"].includes(action) && managed(args.join(" ").trim())
+    if (rust && action === "start") gone("debug start SERVICE")
     const ide = !chosen && !override && rust ? (await endpoints()).find((item) => item.id === find(args.join(" ").trim()).ide) : await endpoint()
     if (!ide) throw new Error("The service's IDE is not running; open the service's source first")
     if (ide.id === "rustrover") {

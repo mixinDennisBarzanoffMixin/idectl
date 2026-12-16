@@ -211,13 +211,14 @@ function tracer(pid: number) {
   return match ? Number(match[1]) : 0
 }
 
-export type Options = { specs: string[]; exprs: string[]; match?: string; service?: string; timeout: number; ready: number; depth: number; cmd: string[] }
+export type Options = { throw?: boolean; specs: string[]; exprs: string[]; match?: string; service?: string; timeout: number; ready: number; depth: number; cmd: string[] }
 
 export async function run(opts: Options) {
   if (cfg.adapter.type !== "kubernetes") throw new Error("catch needs the kubernetes environment adapter")
   const clock = Date.now()
   const log = (text: string) => process_stderr(`[+${round(Date.now() - clock)}] ${text}`)
-  const points = opts.specs.map((spec) => {
+  if (opts.throw && !opts.service) throw new Error("catch --throw needs --service NAME: a panic has no file to find the service by")
+  const points = (opts.throw ? [] : opts.specs).map((spec) => {
     const match = /^(.+):(\d+)$/.exec(spec)
     if (!match) throw new Error(`${spec} is not FILE:LINE`)
     return { file: path.resolve(root, match[1]), line: Number(match[2]) }
@@ -251,11 +252,11 @@ export async function run(opts: Options) {
   const finish = path.join(dir, `${id}.finish`)
   fs.writeFileSync(config, JSON.stringify({
     pid: target.pid, root, binary: target.built, breakpoints: points, exprs: opts.exprs, match: opts.match, finish, timeout: opts.timeout, grace: 2,
-    trace: process_env().IDECTL_TRACE, depth: opts.depth, width: 8, size: 160, frames: 8, locals: 30,
+    trace: process_env().IDECTL_TRACE, throw: opts.throw === true, depth: opts.depth, width: 8, size: 160, frames: 8, locals: 30,
     settings: ["settings set symbols.enable-lldb-index-cache true", "settings set target.preload-symbols false", `settings set target.source-map /workspace ${root}`],
   }), { mode: 0o600 })
   const helper = path.join(import.meta.dir, "..", "lldb")
-  const proc = Bun.spawn(["sudo", "-n", lldb(), "-b", "-o", `script import sys; sys.path.insert(0, ${JSON.stringify(helper)}); import catch; catch.run(${JSON.stringify(config)})`], { stdin: "ignore", stdout: "pipe", stderr: "pipe" })
+  const proc = Bun.spawn(["sudo", "-n", "sh", "-c", `timeout ${Math.ceil(opts.timeout + 60)} "$0" -b -o "$1"; kill -CONT ${target.pid}`, lldb(), `script import sys; sys.path.insert(0, ${JSON.stringify(helper)}); import catch; catch.run(${JSON.stringify(config)})`], { stdin: "ignore", stdout: "pipe", stderr: "pipe" })
   const err = new Response(proc.stderr).text()
   const state: { hit?: Hit; command?: ReturnType<typeof Bun.spawn>; output: string; result?: string; strays?: number; failed?: string; breakpoints: { id: number; locations: number }[]; timing: Record<string, number> } = { output: "", breakpoints: [], timing: {} }
   const decoder = new TextDecoder()
@@ -300,14 +301,14 @@ export async function run(opts: Options) {
   if (took === "running") state.command?.kill()
   fs.rmSync(config, { force: true })
   fs.rmSync(finish, { force: true })
-  return { item, point: points[0], points, state, code, stderr, took, clock, url }
+  return { item, point: points[0] ?? { file: root, line: 0 }, points, state, code, stderr, took, clock, url, panic: opts.throw === true }
 }
 
 const process_stderr = (text: string) => void Bun.write(Bun.stderr, `${text}\n`)
 const process_env = () => globalThis.process.env as Record<string, string>
 
 export function report(out: Awaited<ReturnType<typeof run>>) {
-  const where = `${path.relative(root, out.point.file)}:${out.point.line}`
+  const where = out.panic ? "a panic" : `${path.relative(root, out.point.file)}:${out.point.line}`
   const elapsed = round(Date.now() - out.clock)
   const status = out.took === "running" ? "still running (stopped by catch)" : `exit ${String(out.took)}`
   const lines: string[] = []
@@ -320,7 +321,7 @@ export function report(out: Awaited<ReturnType<typeof run>>) {
   const unresolved = out.state.breakpoints.filter((row) => row.locations === 0)
   if (out.state.hit) {
     const hit = out.state.hit
-    lines.push(`HIT ${path.relative(root, hit.file)}:${hit.line} in ${hit.function} (thread ${hit.thread}) after ${elapsed}`)
+    lines.push(`${out.panic ? "PANIC at" : "HIT"} ${path.relative(root, hit.file)}:${hit.line} in ${hit.function} (thread ${hit.thread}) after ${elapsed}`)
     lines.push("stack:")
     hit.stack.forEach((row, index) => lines.push(`  #${index} ${row.replace("/workspace/", "").replace(`${root}/`, "")}`))
     if (hit.library) lines.push(`  (+ ${hit.library} library frames in the top 40)`)

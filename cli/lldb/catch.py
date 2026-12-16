@@ -115,7 +115,8 @@ def run(path):
         if cfg.get("trace"):
             open(cfg["trace"], "a").write("%s -> ok=%s %s%s\n" % (text[:90], res.Succeeded(), res.GetOutput() or "", res.GetError() or ""))
     emit(event="attached", seconds=round(time.time() - started, 2), threads=process.GetNumThreads())
-    marks = [target.BreakpointCreateByLocation(spec["file"], spec["line"]) for spec in cfg["breakpoints"]]
+    # --throw: every Rust panic passes through these, wherever it starts.
+    marks = [target.BreakpointCreateByName(name) for name in ("rust_panic_with_hook", "rust_panic")] if cfg.get("throw") else [target.BreakpointCreateByLocation(spec["file"], spec["line"]) for spec in cfg["breakpoints"]]
     emit(event="breakpoints", rows=[{"id": b.GetID(), "locations": b.GetNumLocations()} for b in marks])
     # Signals the service handles itself (timers, child exits) must not stop it under the debugger.
     signals = process.GetUnixSignals()
@@ -149,6 +150,9 @@ def run(path):
                 resume()
                 continue
             frame = thread.GetFrameAtIndex(0)
+            if cfg.get("throw"):
+                # The panic is raised inside the standard library: read the first frame of our own code under it.
+                frame = next((thread.GetFrameAtIndex(i) for i in range(min(thread.GetNumFrames(), 60)) if thread.GetFrameAtIndex(i).GetLineEntry().GetFileSpec().fullpath.startswith(("/workspace/", cfg["root"]))), frame)
             line = frame.GetLineEntry()
             stack, library = [], 0
             for i in range(min(thread.GetNumFrames(), 40)):

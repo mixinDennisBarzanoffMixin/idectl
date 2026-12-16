@@ -18,7 +18,7 @@ type Remote = { type: string; subtype?: string; className?: string; value?: unkn
 type Prop = { name: string; value?: Remote; enumerable?: boolean }
 type Row = { name: string; type: string; value: string }
 type Frame = { callFrameId: string; functionName: string; url: string; location: { scriptId: string; lineNumber: number; columnNumber: number }; scopeChain: { type: string; object: Remote }[] }
-type Hit = { function: string; stack: string[]; locals: Row[]; more: number; exprs: { expr: string; value: string }[]; line: number; text: string }
+type Hit = { error?: string; function: string; stack: string[]; locals: Row[]; more: number; exprs: { expr: string; value: string }[]; line: number; text: string }
 
 export class Refusal extends Error {
   constructor(readonly kind: string, message: string) {
@@ -26,7 +26,7 @@ export class Refusal extends Error {
   }
 }
 
-export type WebOptions = { specs: string[]; exprs: string[]; match?: string; cdp?: string; target?: string; script?: string; when?: string; timeout: number; depth: number; cmd: string[] }
+export type WebOptions = { throw?: boolean; specs: string[]; exprs: string[]; match?: string; cdp?: string; target?: string; script?: string; when?: string; timeout: number; depth: number; cmd: string[] }
 
 const secret = /(token|password|passwd|credential|cookie|secret|api[-_]?key|session[-_]?id|authorization|bearer)/i
 const credential = /(eyJ[\w-]{10,}\.[\w-]{10,}\.[\w-]*|\bBearer\s+\S{8,}|[A-Za-z0-9+/_=]{40,})/
@@ -254,43 +254,50 @@ export async function run(opts: WebOptions) {
   const clock = Date.now()
   const log = (text: string) => void Bun.write(Bun.stderr, `[+${round(Date.now() - clock)}] ${text}\n`)
   if (!opts.cmd.length) throw new Error("catch needs the command that makes the line run: catch FILE:LINE -- COMMAND ...")
-  const points = opts.specs.map((spec) => {
+  const points = (opts.throw ? [] : opts.specs).map((spec) => {
     const match = /^(.+):(\d+)$/.exec(spec)
     if (!match) throw new Error(`${spec} is not FILE:LINE`)
     return { file: path.resolve(root, match[1]), line: Number(match[2]) }
   })
-  if (points.length !== 1) throw new Error("a browser catch takes one FILE:LINE")
-  const point = points[0]
-  const pattern = opts.script ? new RegExp(opts.script) : new RegExp(`^https?://[^/]+${escape(served(point.file))}(\\?.*)?$`)
+  if (!opts.throw && points.length !== 1) throw new Error("a browser catch takes one FILE:LINE")
+  const point = points[0] ?? { file: root, line: 0 }
+  const pattern = opts.throw ? /^$/ : opts.script ? new RegExp(opts.script) : new RegExp(`^https?://[^/]+${escape(served(point.file))}(\\?.*)?$`)
   const file = cfg.frontend?.bridge ? home(cfg.frontend.bridge) : undefined
   const link = await (opts.cdp ? socket(opts.cdp, opts.target, pattern) : file ? bridge(file, opts.target, pattern) : Promise.reject(new Refusal("unreachable", "no page to attach to: pass --cdp http://127.0.0.1:PORT, or set frontend.bridge in idectl.json")))
   const state = { hit: undefined as Hit | undefined, strays: 0, ids: [] as string[], paused: undefined as ((hit: Hit) => void) | undefined, command: undefined as ReturnType<typeof Bun.spawn> | undefined, output: "", landed: 0, trail: [] as string[] }
   const maps = mapper(link, new Map(link.early.filter((row) => row.method === "Debugger.scriptParsed").map((row) => [row.params.scriptId as string, row.params])))
   try {
     log(`attached to ${link.label}`)
-    const parsed = link.early.filter((row) => row.method === "Debugger.scriptParsed")
-    if (!parsed.length) throw new Refusal("not loaded", `${path.relative(root, point.file)} is not loaded in the page (looked for ${opts.script ? pattern.source : served(point.file)}): open the screen that uses it, then catch again`)
-    // The page can hold several copies of a module (hot reloads); the newest is the one that runs.
-    const script = parsed[parsed.length - 1].params as { scriptId: string; url: string; sourceMapURL?: string }
-    const loaded = await load(link, script)
-    if (!loaded) throw new Refusal("no source map", `${script.url} carries no source map, so ${point.line} cannot be mapped to the code the page runs`)
-    const index = Math.max(0, which(loaded.map, loaded.at, point.file))
-    const spot = generated(loaded.map, index, point.line)
-    if (!spot) throw new Refusal("no code", `no code at ${path.relative(root, point.file)}:${point.line} or after it in the page's ${path.basename(point.file)}`)
-    state.landed = spot.source
-    const set = (await link.send("Debugger.setBreakpointByUrl", { urlRegex: pattern.source, lineNumber: spot.line, columnNumber: spot.column, ...(opts.when && { condition: opts.when }) })) as { breakpointId: string; locations: unknown[] }
-    state.ids.push(set.breakpointId)
-    if (!set.locations.length) throw new Refusal("no code", `the page's debugger found no code at ${path.relative(root, point.file)}:${point.line}`)
-    if (process.env.IDECTL_TRACE) log(`generated ${spot.line}:${spot.column}; locations ${JSON.stringify(set.locations)}`)
-    log(`breakpoint on source line ${spot.source}${spot.source === point.line ? "" : ` (the first line with code after ${point.line})`}`)
+    if (opts.throw) {
+      // The first exception nobody catches, or a promise rejection nobody handles: stop where it is thrown.
+      await link.send("Debugger.setPauseOnExceptions", { state: "uncaught" })
+      log("stopping on the first uncaught exception")
+    } else {
+      const parsed = link.early.filter((row) => row.method === "Debugger.scriptParsed")
+      if (!parsed.length) throw new Refusal("not loaded", `${path.relative(root, point.file)} is not loaded in the page (looked for ${opts.script ? pattern.source : served(point.file)}): open the screen that uses it, then catch again`)
+      // The page can hold several copies of a module (hot reloads); the newest is the one that runs.
+      const script = parsed[parsed.length - 1].params as { scriptId: string; url: string; sourceMapURL?: string }
+      const loaded = await load(link, script)
+      if (!loaded) throw new Refusal("no source map", `${script.url} carries no source map, so ${point.line} cannot be mapped to the code the page runs`)
+      const index = Math.max(0, which(loaded.map, loaded.at, point.file))
+      const spot = generated(loaded.map, index, point.line)
+      if (!spot) throw new Refusal("no code", `no code at ${path.relative(root, point.file)}:${point.line} or after it in the page's ${path.basename(point.file)}`)
+      state.landed = spot.source
+      const set = (await link.send("Debugger.setBreakpointByUrl", { urlRegex: pattern.source, lineNumber: spot.line, columnNumber: spot.column, ...(opts.when && { condition: opts.when }) })) as { breakpointId: string; locations: unknown[] }
+      state.ids.push(set.breakpointId)
+      if (!set.locations.length) throw new Refusal("no code", `the page's debugger found no code at ${path.relative(root, point.file)}:${point.line}`)
+      if (process.env.IDECTL_TRACE) log(`generated ${spot.line}:${spot.column}; locations ${JSON.stringify(set.locations)}`)
+      log(`breakpoint on source line ${spot.source}${spot.source === point.line ? "" : ` (the first line with code after ${point.line})`}`)
+    }
     const done = new Promise<void>((resolve) => {
       link.on((event) => {
         state.trail.push(`[+${round(Date.now() - clock)}] event ${event.method} ${JSON.stringify(event.params).slice(0, 160)}`)
         if (event.method !== "Debugger.paused") return
         const params = event.params as { callFrames: Frame[]; hitBreakpoints?: string[] }
-        const ours = state.ids.some((id) => params.hitBreakpoints?.includes(id))
+        const reason = (event.params as { reason?: string }).reason
+        const ours = opts.throw ? reason === "exception" || reason === "promiseRejection" : state.ids.some((id) => params.hitBreakpoints?.includes(id))
         // Read it, then let go at once: a paused page is a frozen app.
-        const reading = ours ? read(link, params, opts, maps) : Promise.resolve(undefined)
+        const reading = ours ? read(link, params, opts, maps).then((row) => (opts.throw ? { ...row, error: String((event.params as { data?: { description?: string } }).data?.description ?? "").split("\n").slice(0, 4).map((row) => row.trim()).join(" | ") } : row)) : Promise.resolve(undefined)
         void reading.then(async (hit) => {
           if (hit && opts.match && !JSON.stringify([hit.locals, hit.exprs]).includes(opts.match)) {
             state.strays++
@@ -335,12 +342,12 @@ export async function run(opts: WebOptions) {
 }
 
 export function report(out: Awaited<ReturnType<typeof run>>) {
-  const where = `${path.relative(root, out.point.file)}:${out.point.line}`
+  const where = out.point.line === 0 ? "an uncaught exception" : `${path.relative(root, out.point.file)}:${out.point.line}`
   const elapsed = round(Date.now() - out.clock)
   const status = out.took === "running" ? "still running (stopped by catch)" : `exit ${String(out.took)}`
   if (out.state.hit) {
     const hit = out.state.hit
-    const lines = [`HIT ${path.relative(root, out.point.file)}:${out.state.landed} in ${hit.function} after ${elapsed}`]
+    const lines = [out.point.line === 0 ? `THROWN ${hit.error || "an exception"} in ${hit.function} after ${elapsed}` : `HIT ${path.relative(root, out.point.file)}:${out.state.landed} in ${hit.function} after ${elapsed}`]
     if (hit.text) lines.push(`  ${hit.text}`)
     lines.push("stack:", ...hit.stack.map((row, index) => `  #${index} ${row}`), "locals:", ...hit.locals.map((row) => `  ${row.name}: ${row.type} = ${row.value}`))
     if (hit.more) lines.push(`  … ${hit.more} more`)

@@ -2,6 +2,12 @@
 
 Commands below are written as `idectl`; use the project's `cli` entry from `idectl.json` (for example `./script/idectl`). Every command prints JSON on stdout and errors as JSON on stderr. `idectl --help` lists the syntax.
 
+Agents use `catch` only (below). Everything under "IDEs and the plugin" and "Services without a session" is for a person who starts RustRover or WebStorm themselves. `debug up`, `debug down`, `route`, `unroute` and `debug start SERVICE` were removed: they built a second copy of a service and swapped it in with Telepresence (87 s to 6 min).
+
+### Stopping at an error: `catch --throw`
+
+`catch --throw --service NAME -- COMMAND` stops a Rust service at the first panic (every panic passes `rust_panic_with_hook`), reads the first frame of our own code under it and prints its stack and locals. `catch --throw [--cdp URL] -- COMMAND` stops the Dev app (or a CDP endpoint) at the first uncaught exception or unhandled promise rejection and prints the error with its origin (`THROWN TypeError: … | at demo (…)`), stack and locals. Errors a service returns rather than panics are not caught: catch the line that builds the error with `FILE:LINE`.
+
 ## IDEs and the plugin
 
 `idectl open PATH` selects WebStorm, RustRover or Android Studio (a component with a `pubspec.yaml`) for the component, generates a small IDE project, and waits up to 20s; exit 2 means it is still starting. A Rust project indexes its whole Cargo workspace, so sibling crates are searchable.
