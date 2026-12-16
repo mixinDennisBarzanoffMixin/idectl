@@ -137,7 +137,7 @@ def run(path):
     dbg.SetAsync(True)
     resume()
     emit(event="ready", seconds=round(time.time() - started, 2))
-    result, finished = "timeout", None
+    result, finished, strays = "timeout", None, 0
     while time.time() < limit:
         state = process.GetState()
         if state in (lldb.eStateExited, lldb.eStateCrashed, lldb.eStateDetached):
@@ -175,6 +175,11 @@ def run(path):
                     v = frame.EvaluateExpression(text)
                 ok = v.IsValid() and not v.GetError().Fail()
                 exprs.append({"expr": text, "value": reader.show(v) if ok else "<%s>" % (v.GetError().GetCString() or "unavailable").strip()})
+            # Another request (a probe, the open app) can reach a busy line first: only a hit that carries the caller's text counts.
+            if cfg.get("match") and cfg["match"] not in json.dumps([rows, exprs], default=str):
+                strays += 1
+                resume()
+                continue
             emit(event="hit", file=line.GetFileSpec().fullpath, line=line.GetLine(), function=frame.GetDisplayFunctionName() or frame.GetFunctionName(), thread=thread.GetName(), stack=stack, library=library, locals=rows, more=max(0, len(values) - cfg["locals"]), exprs=exprs)
             result = "hit"
             break
@@ -189,6 +194,6 @@ def run(path):
     if process.GetState() == lldb.eStateStopped:
         resume()
     process.Detach()
-    emit(event="done", result=result, seconds=round(time.time() - started, 2))
+    emit(event="done", result=result, strays=strays, seconds=round(time.time() - started, 2))
     # The process is free; tearing down the loaded debug info of a very large binary would only make the caller wait.
     os._exit(0)

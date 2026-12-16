@@ -211,7 +211,7 @@ function tracer(pid: number) {
   return match ? Number(match[1]) : 0
 }
 
-export type Options = { specs: string[]; exprs: string[]; service?: string; timeout: number; ready: number; depth: number; cmd: string[] }
+export type Options = { specs: string[]; exprs: string[]; match?: string; service?: string; timeout: number; ready: number; depth: number; cmd: string[] }
 
 export async function run(opts: Options) {
   if (cfg.adapter.type !== "kubernetes") throw new Error("catch needs the kubernetes environment adapter")
@@ -250,14 +250,14 @@ export async function run(opts: Options) {
   const config = path.join(dir, `${id}.json`)
   const finish = path.join(dir, `${id}.finish`)
   fs.writeFileSync(config, JSON.stringify({
-    pid: target.pid, root, binary: target.built, breakpoints: points, exprs: opts.exprs, finish, timeout: opts.timeout, grace: 2,
+    pid: target.pid, root, binary: target.built, breakpoints: points, exprs: opts.exprs, match: opts.match, finish, timeout: opts.timeout, grace: 2,
     trace: process_env().IDECTL_TRACE, depth: opts.depth, width: 8, size: 160, frames: 8, locals: 30,
     settings: ["settings set symbols.enable-lldb-index-cache true", "settings set target.preload-symbols false", `settings set target.source-map /workspace ${root}`],
   }), { mode: 0o600 })
   const helper = path.join(import.meta.dir, "..", "lldb")
   const proc = Bun.spawn(["sudo", "-n", lldb(), "-b", "-o", `script import sys; sys.path.insert(0, ${JSON.stringify(helper)}); import catch; catch.run(${JSON.stringify(config)})`], { stdin: "ignore", stdout: "pipe", stderr: "pipe" })
   const err = new Response(proc.stderr).text()
-  const state: { hit?: Hit; command?: ReturnType<typeof Bun.spawn>; output: string; result?: string; failed?: string; breakpoints: { id: number; locations: number }[]; timing: Record<string, number> } = { output: "", breakpoints: [], timing: {} }
+  const state: { hit?: Hit; command?: ReturnType<typeof Bun.spawn>; output: string; result?: string; strays?: number; failed?: string; breakpoints: { id: number; locations: number }[]; timing: Record<string, number> } = { output: "", breakpoints: [], timing: {} }
   const decoder = new TextDecoder()
   const buffer = { text: "" }
   const handle = (row: Record<string, unknown>) => {
@@ -269,7 +269,7 @@ export async function run(opts: Options) {
     if (row.event === "failed") state.failed = String(row.error)
     if (row.event === "exited") state.result = "exited"
     if (row.event === "hit") { state.hit = row as unknown as Hit; log("stopped on the line") }
-    if (row.event === "done") { state.result = String(row.result); log("process released") }
+    if (row.event === "done") { state.result = String(row.result); state.strays = Number(row.strays); log("process released") }
     if (row.event === "ready") {
       state.timing.ready = Date.now() - clock
       log(`breakpoint armed; running: ${opts.cmd.join(" ")}`)
@@ -338,7 +338,7 @@ export function report(out: Awaited<ReturnType<typeof run>>) {
   if (unresolved.length)
     return { ok: false, text: `no code at ${where} in the running ${out.item.id} binary: the line is not executable code, or belongs to a crate that binary does not use. Nothing was caught; command ${status}.` }
   if (out.state.result === "never_hit")
-    return { ok: false, text: `never hit: the command finished (${status}) and ${where} did not run in ${out.item.id} (the breakpoint was armed on ${out.state.breakpoints.length} location set${out.state.breakpoints.length === 1 ? "" : "s"}; ${out.url ? `${out.url} was reachable` : "no HTTP address to probe"}). Output tail:\n${out.state.output.trim().split("\n").slice(-6).join("\n")}` }
+    return { ok: false, text: `never hit: ${out.state.strays ? `the line ran ${out.state.strays} time${out.state.strays === 1 ? "" : "s"} for other requests, none carrying the --match text; ` : ""}the command finished (${status}) and ${where} did not run in ${out.item.id} (the breakpoint was armed on ${out.state.breakpoints.length} location set${out.state.breakpoints.length === 1 ? "" : "s"}; ${out.url ? `${out.url} was reachable` : "no HTTP address to probe"}). Output tail:\n${out.state.output.trim().split("\n").slice(-6).join("\n")}` }
   return { ok: false, text: `timed out after ${elapsed}: ${where} did not run while the command ran (command ${status})` }
 }
 

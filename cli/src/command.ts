@@ -29,7 +29,7 @@ if (args[0] === "catch") {
   const { run, report, Refusal } = await import("./catch")
   const split = args.indexOf("--")
   const head = split < 0 ? args.slice(1) : args.slice(1, split)
-  const opts = { specs: [] as string[], exprs: [] as string[], service: undefined as string | undefined, timeout: 60, ready: 120, depth: 3, cmd: split < 0 ? [] : args.slice(split + 1) }
+  const opts = { specs: [] as string[], exprs: [] as string[], match: undefined as string | undefined, service: undefined as string | undefined, timeout: 60, ready: 120, depth: 3, cmd: split < 0 ? [] : args.slice(split + 1) }
   for (let at = 0; at < head.length; at++) {
     const word = head[at]
     const value = () => {
@@ -39,10 +39,11 @@ if (args[0] === "catch") {
     }
     if (word === "--expr") opts.exprs.push(value())
     else if (word === "--service") opts.service = value()
+    else if (word === "--match") opts.match = value()
     else if (word === "--timeout") opts.timeout = Number(value())
     else if (word === "--ready") opts.ready = Number(value())
     else if (word === "--depth") opts.depth = Number(value())
-    else if (word.startsWith("--")) throw new Error(`catch: unknown option ${word}; usage: catch FILE:LINE [FILE:LINE...] [--expr EXPR]... [--service NAME] [--timeout SECONDS] [--ready SECONDS] -- COMMAND...`)
+    else if (word.startsWith("--")) throw new Error(`catch: unknown option ${word}; usage: catch FILE:LINE [FILE:LINE...] [--expr EXPR]... [--match TEXT] [--service NAME] [--timeout SECONDS] [--ready SECONDS] -- COMMAND...`)
     else opts.specs.push(word)
   }
   if (!opts.specs.length) throw new Error("usage: catch FILE:LINE [--expr EXPR]... -- COMMAND...")
@@ -139,7 +140,7 @@ ${bin} debug commands [TOOL] | TOOL [JSON|-]
 ${bin} mcp tools | call TOOL [JSON|-]
 ${bin} jetbrains tools [FILTER] | schema TOOL | call TOOL [JSON|-] [--timeout SECONDS]
 ${bin} jetbrains status | configs | output [SESSION] | tree PATH [DEPTH]   (tree: expand a paused value, e.g. self.source 4)
-${bin} catch FILE:LINE [--expr EXPR]... [--service NAME] [--timeout SECONDS] -- COMMAND...   (attach to the running pod's process, stop on the line while COMMAND runs, print stack and locals, resume)
+${bin} catch FILE:LINE [--expr EXPR]... [--match TEXT] [--service NAME] [--timeout SECONDS] -- COMMAND...   (attach to the running pod's process, stop on the line while COMMAND runs, print stack and locals, resume)
 ${bin} test breakpoint
 ${bin} test browser --project PATH --url URL
 
