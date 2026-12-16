@@ -73,6 +73,15 @@ test("catch stops a running page on a source line and reads real values, then le
   expect(run.code).toBe(0)
 }, 30_000)
 
+test("--when is a condition the page evaluates, so only the wanted run stops", async () => {
+  const line = fs.readFileSync(file, "utf8").split("\n").findIndex((row) => row.includes("sum += line.price")) + 1
+  const run = await catching([String(line), "--when", "line.name === 'b'", "--expr", "line.price", "--expr", "sum", "--timeout", "10"], trigger(40))
+  expect(run.out).toContain(`HIT web/src/total.ts:${line} in total`)
+  // The first line (price 40) did not stop; the second did, with the first already added.
+  expect(run.out).toContain("line.price = 2")
+  expect(run.out).toContain("sum = 40")
+}, 30_000)
+
 test("--match skips a hit that does not carry the text, and says so when none does", async () => {
   const line = fs.readFileSync(file, "utf8").split("\n").findIndex((row) => row.includes("sum += line.price")) + 1
   const run = await catching([String(line), "--expr", "line.price", "--match", "nothing-like-this", "--timeout", "10"], trigger(5))

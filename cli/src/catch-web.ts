@@ -18,7 +18,7 @@ type Remote = { type: string; subtype?: string; className?: string; value?: unkn
 type Prop = { name: string; value?: Remote; enumerable?: boolean }
 type Row = { name: string; type: string; value: string }
 type Frame = { callFrameId: string; functionName: string; url: string; location: { scriptId: string; lineNumber: number; columnNumber: number }; scopeChain: { type: string; object: Remote }[] }
-type Hit = { function: string; stack: string[]; locals: Row[]; more: number; exprs: { expr: string; value: string }[]; file: string; line: number; text: string }
+type Hit = { function: string; stack: string[]; locals: Row[]; more: number; exprs: { expr: string; value: string }[]; line: number; text: string }
 
 export class Refusal extends Error {
   constructor(readonly kind: string, message: string) {
@@ -26,7 +26,7 @@ export class Refusal extends Error {
   }
 }
 
-export type WebOptions = { specs: string[]; exprs: string[]; match?: string; cdp?: string; target?: string; timeout: number; depth: number; cmd: string[] }
+export type WebOptions = { specs: string[]; exprs: string[]; match?: string; cdp?: string; target?: string; script?: string; when?: string; timeout: number; depth: number; cmd: string[] }
 
 const secret = /(token|password|passwd|credential|cookie|secret|api[-_]?key|session[-_]?id|authorization|bearer)/i
 const credential = /(eyJ[\w-]{10,}\.[\w-]{10,}\.[\w-]*|\bBearer\s+\S{8,}|[A-Za-z0-9+/_=]{40,})/
@@ -173,18 +173,44 @@ async function render(link: Link, item: Remote, depth: number, budget: { left: n
 const kind = (item: Remote) => item.subtype || item.className || item.type
 const clean = (text: string) => (credential.test(text) ? hidden : text)
 
-/** One entry per generated position: the source maps of the scripts the stack passes through. */
-function mapper(link: Link) {
-  const known = new Map<string, Promise<{ map: SourceMap; rows: ReturnType<typeof decode> } | undefined>>()
+/** A script's source map: inline in the module (Vite), or the file or URL the script names (a bundle's linked map). */
+async function load(link: Link, script: { scriptId: string; url: string; sourceMapURL?: string }) {
+  const named = script.sourceMapURL
+  const base = script.url || "file:///"
+  const text = !named || named.startsWith("data:")
+    ? undefined
+    : await (async () => {
+        const at = new URL(named, base)
+        return at.protocol === "file:" ? fs.readFileSync(at, "utf8") : await (await fetch(at)).text()
+      })()
+  if (text) return { map: JSON.parse(text) as SourceMap, at: new URL(named!, base) }
+  const code = ((await link.send("Debugger.getScriptSource", { scriptId: script.scriptId })) as { scriptSource: string }).scriptSource
+  const map = inline(code)
+  return map ? { map, at: new URL(base) } : undefined
+}
+
+/** Which of a map's sources is FILE: the same path when the map says where its sources are, else the same file name. */
+function which(map: SourceMap, at: URL, file: string) {
+  const exact = map.sources.findIndex((row) => {
+    try {
+      const url = new URL(row, at)
+      return url.protocol === "file:" && path.resolve(decodeURIComponent(url.pathname)) === file
+    } catch {
+      return false
+    }
+  })
+  return exact >= 0 ? exact : map.sources.findIndex((row) => path.basename(row) === path.basename(file))
+}
+
+/** The source maps of the scripts a stack passes through; the wanted script's own entry is already known. */
+function mapper(link: Link, known: Map<string, { scriptId: string; url: string; sourceMapURL?: string }>) {
+  const made = new Map<string, Promise<{ map: SourceMap; at: URL; rows: ReturnType<typeof decode> } | undefined>>()
   return (scriptId: string) => {
-    const have = known.get(scriptId)
+    const have = made.get(scriptId)
     if (have) return have
-    const made = link.send("Debugger.getScriptSource", { scriptId }).then((out: { scriptSource: string }) => {
-      const map = inline(out.scriptSource)
-      return map ? { map, rows: decode(map) } : undefined
-    }, () => undefined)
-    known.set(scriptId, made)
-    return made
+    const next = load(link, known.get(scriptId) ?? { scriptId, url: link.urls.get(scriptId) ?? "" }).then((got) => (got ? { ...got, rows: decode(got.map) } : undefined), () => undefined)
+    made.set(scriptId, next)
+    return next
   }
 }
 
@@ -198,7 +224,18 @@ async function read(link: Link, params: { callFrames: Frame[] }, opts: WebOption
     const url = raw ? new URL(raw).pathname : "(evaluated code)"
     const got = await maps(frame.location.scriptId)
     const at = got && original(got.rows, frame.location.lineNumber, frame.location.columnNumber)
-    return { text: `${name(frame)}  ${url}:${at ? at.line : `${frame.location.lineNumber + 1} (generated)`}`, line: at?.line, source: at && got ? got.map.sourcesContent?.[at.source] : undefined }
+    // A source inside the checkout is named by its path there; otherwise by the URL the page served it at.
+    const own = (() => {
+      if (!got || !at) return undefined
+      try {
+        const found = new URL(got.map.sources[at.source], got.at)
+        const file = decodeURIComponent(found.pathname)
+        return found.protocol === "file:" && file.startsWith(`${root}/`) ? path.relative(root, file) : undefined
+      } catch {
+        return undefined
+      }
+    })()
+    return { text: `${name(frame)}  ${own ?? url}:${at ? at.line : `${frame.location.lineNumber + 1} (generated)`}`, line: at?.line, source: at && got ? got.map.sourcesContent?.[at.source] : undefined }
   }
   const frames = await Promise.all(params.callFrames.slice(0, 8).map(where))
   const scopes = top.scopeChain.filter((row) => ["local", "block", "catch", "closure", "with"].includes(row.type) && row.object.objectId).slice(0, 4)
@@ -210,7 +247,7 @@ async function read(link: Link, params: { callFrames: Frame[] }, opts: WebOption
     if (out.exceptionDetails) return { expr, value: `error: ${out.exceptionDetails.exception?.description?.split("\n")[0] ?? out.exceptionDetails.text}` }
     return { expr, value: secret.test(expr) ? hidden : clean(await render(link, out.result, opts.depth, budget)) }
   }))
-  return { function: name(top), stack: frames.map((row) => row.text), locals, more: Math.max(0, all.length - 30), exprs, file: new URL(link.urls.get(top.location.scriptId) || top.url).pathname, line: frames[0].line ?? top.location.lineNumber + 1, text: (frames[0].source ?? "").split("\n")[(frames[0].line ?? 1) - 1]?.trim() ?? "" }
+  return { function: name(top), stack: frames.map((row) => row.text), locals, more: Math.max(0, all.length - 30), exprs, line: frames[0].line ?? top.location.lineNumber + 1, text: (frames[0].source ?? "").split("\n")[(frames[0].line ?? 1) - 1]?.trim() ?? "" }
 }
 
 export async function run(opts: WebOptions) {
@@ -224,33 +261,31 @@ export async function run(opts: WebOptions) {
   })
   if (points.length !== 1) throw new Error("a browser catch takes one FILE:LINE")
   const point = points[0]
-  const pattern = new RegExp(`^https?://[^/]+${escape(served(point.file))}(\\?.*)?$`)
+  const pattern = opts.script ? new RegExp(opts.script) : new RegExp(`^https?://[^/]+${escape(served(point.file))}(\\?.*)?$`)
   const file = cfg.frontend?.bridge ? home(cfg.frontend.bridge) : undefined
   const link = await (opts.cdp ? socket(opts.cdp, opts.target, pattern) : file ? bridge(file, opts.target, pattern) : Promise.reject(new Refusal("unreachable", "no page to attach to: pass --cdp http://127.0.0.1:PORT, or set frontend.bridge in idectl.json")))
-  const state = { hit: undefined as Hit | undefined, strays: 0, ids: [] as string[], paused: undefined as ((hit: Hit) => void) | undefined, command: undefined as ReturnType<typeof Bun.spawn> | undefined, output: "", landed: 0 }
-  const maps = mapper(link)
+  const state = { hit: undefined as Hit | undefined, strays: 0, ids: [] as string[], paused: undefined as ((hit: Hit) => void) | undefined, command: undefined as ReturnType<typeof Bun.spawn> | undefined, output: "", landed: 0, trail: [] as string[] }
+  const maps = mapper(link, new Map(link.early.filter((row) => row.method === "Debugger.scriptParsed").map((row) => [row.params.scriptId as string, row.params])))
   try {
     log(`attached to ${link.label}`)
     const parsed = link.early.filter((row) => row.method === "Debugger.scriptParsed")
-    if (!parsed.length) throw new Refusal("not loaded", `${path.relative(root, point.file)} is not loaded in the page (looked for ${served(point.file)}): open the screen that uses it, then catch again`)
+    if (!parsed.length) throw new Refusal("not loaded", `${path.relative(root, point.file)} is not loaded in the page (looked for ${opts.script ? pattern.source : served(point.file)}): open the screen that uses it, then catch again`)
     // The page can hold several copies of a module (hot reloads); the newest is the one that runs.
-    const script = parsed[parsed.length - 1].params as { scriptId: string; url: string }
-    const code = ((await link.send("Debugger.getScriptSource", { scriptId: script.scriptId })) as { scriptSource: string }).scriptSource
-    const map = inline(code)
-    if (!map) throw new Refusal("no source map", `${script.url} carries no inline source map, so ${point.line} cannot be mapped to the code the page runs`)
-    const base = path.basename(point.file)
-    const index = Math.max(0, map.sources.findIndex((row) => path.basename(row) === base))
-    const spot = generated(map, index, point.line)
-    if (!spot) throw new Refusal("no code", `no code at ${path.relative(root, point.file)}:${point.line} or after it in the page's ${base}`)
+    const script = parsed[parsed.length - 1].params as { scriptId: string; url: string; sourceMapURL?: string }
+    const loaded = await load(link, script)
+    if (!loaded) throw new Refusal("no source map", `${script.url} carries no source map, so ${point.line} cannot be mapped to the code the page runs`)
+    const index = Math.max(0, which(loaded.map, loaded.at, point.file))
+    const spot = generated(loaded.map, index, point.line)
+    if (!spot) throw new Refusal("no code", `no code at ${path.relative(root, point.file)}:${point.line} or after it in the page's ${path.basename(point.file)}`)
     state.landed = spot.source
-    const set = (await link.send("Debugger.setBreakpointByUrl", { urlRegex: pattern.source, lineNumber: spot.line, columnNumber: spot.column })) as { breakpointId: string; locations: unknown[] }
+    const set = (await link.send("Debugger.setBreakpointByUrl", { urlRegex: pattern.source, lineNumber: spot.line, columnNumber: spot.column, ...(opts.when && { condition: opts.when }) })) as { breakpointId: string; locations: unknown[] }
     state.ids.push(set.breakpointId)
     if (!set.locations.length) throw new Refusal("no code", `the page's debugger found no code at ${path.relative(root, point.file)}:${point.line}`)
     if (process.env.IDECTL_TRACE) log(`generated ${spot.line}:${spot.column}; locations ${JSON.stringify(set.locations)}`)
     log(`breakpoint on source line ${spot.source}${spot.source === point.line ? "" : ` (the first line with code after ${point.line})`}`)
     const done = new Promise<void>((resolve) => {
       link.on((event) => {
-        if (process.env.IDECTL_TRACE) log(`event ${event.method} ${JSON.stringify(event.params).slice(0, 300)}`)
+        state.trail.push(`[+${round(Date.now() - clock)}] event ${event.method} ${JSON.stringify(event.params).slice(0, 160)}`)
         if (event.method !== "Debugger.paused") return
         const params = event.params as { callFrames: Frame[]; hitBreakpoints?: string[] }
         const ours = state.ids.some((id) => params.hitBreakpoints?.includes(id))
@@ -288,7 +323,7 @@ export async function run(opts: WebOptions) {
     const finished = child.exited.then((code) => code)
     // The line may run after the command returns (an event, a timer): wait 5 s for it, within --timeout.
     const outcome = await Promise.race([done.then(() => "hit" as const), finished.then(async () => (await Promise.race([done.then(() => "hit" as const), Bun.sleep(5000).then(() => "never" as const)]))), Bun.sleep(opts.timeout * 1000).then(() => "timeout" as const)])
-    const took = await Promise.race([child.exited, Bun.sleep(outcome === "hit" ? 15_000 : 0).then(() => "running" as const)])
+    const took = await Promise.race([child.exited, Bun.sleep(outcome === "hit" ? 5_000 : 0).then(() => "running" as const)])
     if (took === "running") child.kill()
     return { point, state, outcome, took, clock, link: link.label }
   } finally {
@@ -313,6 +348,7 @@ export function report(out: Awaited<ReturnType<typeof run>>) {
     lines.push(`resumed; breakpoint removed; command ${status}`)
     return { ok: true, text: lines.join("\n") }
   }
+  if (out.outcome !== "hit") out.state.output += `\nlast debugger events:\n${out.state.trail.slice(-8).join("\n")}`
   if (out.outcome === "never")
     return { ok: false, text: `never hit: ${out.state.strays ? `the line ran ${out.state.strays} time${out.state.strays === 1 ? "" : "s"} for other work, none carrying the --match text; ` : ""}the command finished (${status}) and ${where} did not run in ${out.link}. Output tail:\n${out.state.output.trim().split("\n").slice(-6).join("\n")}` }
   return { ok: false, text: `timed out after ${elapsed}: ${where} did not run while the command ran (command ${status})` }

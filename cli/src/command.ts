@@ -28,7 +28,7 @@ if (args[0] === "catch") {
   // Everything after `--` is the user's command; none of it is idectl's to parse.
   const split = args.indexOf("--")
   const head = split < 0 ? args.slice(1) : args.slice(1, split)
-  const opts = { specs: [] as string[], exprs: [] as string[], match: undefined as string | undefined, service: undefined as string | undefined, cdp: undefined as string | undefined, target: undefined as string | undefined, timeout: 60, ready: 120, depth: 3, cmd: split < 0 ? [] : args.slice(split + 1) }
+  const opts = { specs: [] as string[], exprs: [] as string[], match: undefined as string | undefined, service: undefined as string | undefined, cdp: undefined as string | undefined, target: undefined as string | undefined, script: undefined as string | undefined, when: undefined as string | undefined, timeout: 60, ready: 120, depth: 3, cmd: split < 0 ? [] : args.slice(split + 1) }
   for (let at = 0; at < head.length; at++) {
     const word = head[at]
     const value = () => {
@@ -41,10 +41,12 @@ if (args[0] === "catch") {
     else if (word === "--match") opts.match = value()
     else if (word === "--cdp") opts.cdp = value()
     else if (word === "--target") opts.target = value()
+    else if (word === "--script") opts.script = value()
+    else if (word === "--when") opts.when = value()
     else if (word === "--timeout") opts.timeout = Number(value())
     else if (word === "--ready") opts.ready = Number(value())
     else if (word === "--depth") opts.depth = Number(value())
-    else if (word.startsWith("--")) throw new Error(`catch: unknown option ${word}; usage: catch FILE:LINE [FILE:LINE...] [--expr EXPR]... [--match TEXT] [--service NAME] [--cdp URL] [--target TEXT] [--timeout SECONDS] [--ready SECONDS] -- COMMAND...`)
+    else if (word.startsWith("--")) throw new Error(`catch: unknown option ${word}; usage: catch FILE:LINE [FILE:LINE...] [--expr EXPR]... [--match TEXT] [--service NAME] [--cdp URL] [--target TEXT] [--script URL_REGEX] [--when EXPR] [--timeout SECONDS] [--ready SECONDS] -- COMMAND...`)
     else opts.specs.push(word)
   }
   if (!opts.specs.length) throw new Error("usage: catch FILE:LINE [--expr EXPR]... -- COMMAND...")
