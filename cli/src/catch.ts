@@ -268,8 +268,8 @@ export async function run(opts: Options) {
     }
     if (row.event === "failed") state.failed = String(row.error)
     if (row.event === "exited") state.result = "exited"
-    if (row.event === "hit") state.hit = row as unknown as Hit
-    if (row.event === "done") state.result = String(row.result)
+    if (row.event === "hit") { state.hit = row as unknown as Hit; log("stopped on the line") }
+    if (row.event === "done") { state.result = String(row.result); log("process released") }
     if (row.event === "ready") {
       state.timing.ready = Date.now() - clock
       log(`breakpoint armed; running: ${opts.cmd.join(" ")}`)
@@ -323,7 +323,7 @@ export function report(out: Awaited<ReturnType<typeof run>>) {
     lines.push(`HIT ${path.relative(root, hit.file)}:${hit.line} in ${hit.function} (thread ${hit.thread}) after ${elapsed}`)
     lines.push("stack:")
     hit.stack.forEach((row, index) => lines.push(`  #${index} ${row.replace("/workspace/", "").replace(`${root}/`, "")}`))
-    if (hit.library) lines.push(`  (+ ${hit.library} library frames)`)
+    if (hit.library) lines.push(`  (+ ${hit.library} library frames in the top 40)`)
     lines.push("locals:")
     hit.locals.forEach((row) => lines.push(`  ${row.name}: ${row.type} = ${row.value}`))
     if (hit.more) lines.push(`  … ${hit.more} more`)

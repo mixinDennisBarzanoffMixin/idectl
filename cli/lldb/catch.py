@@ -151,7 +151,7 @@ def run(path):
             frame = thread.GetFrameAtIndex(0)
             line = frame.GetLineEntry()
             stack, library = [], 0
-            for i in range(thread.GetNumFrames()):
+            for i in range(min(thread.GetNumFrames(), 40)):
                 f = thread.GetFrameAtIndex(i)
                 le = f.GetLineEntry()
                 if not le.IsValid() or le.GetLine() == 0:
@@ -190,3 +190,5 @@ def run(path):
         resume()
     process.Detach()
     emit(event="done", result=result, seconds=round(time.time() - started, 2))
+    # The process is free; tearing down the loaded debug info of a very large binary would only make the caller wait.
+    os._exit(0)
