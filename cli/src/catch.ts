@@ -4,6 +4,7 @@ import os from "node:os"
 import { root, object, command, parse } from "./core"
 import { cfg, service as find, known } from "./config"
 import { adapter } from "./adapter"
+import { engine } from "./catch-dap"
 import type { Service } from "./config"
 
 /**
@@ -206,12 +207,20 @@ async function reach(item: Service) {
   throw new Refusal("unreachable", `${item.id} is running, but ${url}${item.health} through the environment answers ${last.text}; the line was not tried`)
 }
 
+/** The commands `rust-lldb` runs for the toolchain that built the process: its printers, then their registrations. */
+function formatters(pid: number) {
+  const etc = `/proc/${pid}/root/usr/local/rustup/toolchains/*/lib/rustlib/etc`
+  const out = Bun.spawnSync(["sudo", "-n", "sh", "-c", `ls ${etc}/lldb_lookup.py && cat ${etc}/lldb_commands`], { stdout: "pipe", stderr: "ignore" })
+  const rows = out.stdout.toString().trim().split("\n")
+  return rows[0]?.endsWith("lldb_lookup.py") ? [`command script import ${rows[0]}`, ...rows.slice(1).filter((row) => row && !row.startsWith("#"))] : []
+}
+
 function tracer(pid: number) {
   const match = /^TracerPid:\s+(\d+)/m.exec(fs.readFileSync(`/proc/${pid}/status`, "utf8"))
   return match ? Number(match[1]) : 0
 }
 
-export type Options = { specs: string[]; exprs: string[]; match?: string; service?: string; timeout: number; ready: number; depth: number; cmd: string[] }
+export type Options = { dap?: boolean; specs: string[]; exprs: string[]; match?: string; service?: string; timeout: number; ready: number; depth: number; cmd: string[] }
 
 export async function run(opts: Options) {
   if (cfg.adapter.type !== "kubernetes") throw new Error("catch needs the kubernetes environment adapter")
@@ -255,8 +264,10 @@ export async function run(opts: Options) {
     settings: ["settings set symbols.enable-lldb-index-cache true", "settings set target.preload-symbols false", `settings set target.source-map /workspace ${root}`],
   }), { mode: 0o600 })
   const helper = path.join(import.meta.dir, "..", "lldb")
-  const proc = Bun.spawn(["sudo", "-n", lldb(), "-b", "-o", `script import sys; sys.path.insert(0, ${JSON.stringify(helper)}); import catch; catch.run(${JSON.stringify(config)})`], { stdin: "ignore", stdout: "pipe", stderr: "pipe" })
-  const err = new Response(proc.stderr).text()
+  const proc = !opts.dap ? Bun.spawn(["sudo", "-n", "sh", "-c", `timeout ${Math.ceil(opts.timeout + 60)} "$0" -b -o "$1"; kill -CONT ${target.pid}`, lldb(), `script import sys; sys.path.insert(0, ${JSON.stringify(helper)}); import catch; catch.run(${JSON.stringify(config)})`], { stdin: "ignore", stdout: "pipe", stderr: "pipe" }) : undefined
+  const err = proc ? new Response(proc.stderr).text() : Promise.resolve("")
+  const over = { end: () => {} }
+  const ended = new Promise<void>((resolve) => (over.end = resolve))
   const state: { hit?: Hit; command?: ReturnType<typeof Bun.spawn>; output: string; result?: string; strays?: number; failed?: string; breakpoints: { id: number; locations: number }[]; timing: Record<string, number> } = { output: "", breakpoints: [], timing: {} }
   const decoder = new TextDecoder()
   const buffer = { text: "" }
@@ -281,10 +292,13 @@ export async function run(opts: Options) {
       }
       void keep(child.stdout)
       void keep(child.stderr)
-      void child.exited.then(() => fs.writeFileSync(finish, ""))
+      void child.exited.then(() => (fs.writeFileSync(finish, ""), over.end()))
     }
   }
-  for await (const part of proc.stdout) {
+  if (!proc) {
+    await engine({ pid: target.pid, binary: target.built, root, file: points[0].file, line: points[0].line, exprs: opts.exprs, match: opts.match, timeout: opts.timeout, grace: 2, depth: opts.depth, formatters: formatters(target.pid) }, handle, ended).catch((err: unknown) => handle({ event: "failed", error: err instanceof Error ? err.message : String(err) }))
+  }
+  for await (const part of proc?.stdout ?? []) {
     buffer.text += decoder.decode(part)
     const lines = buffer.text.split("\n")
     buffer.text = lines.pop() || ""
@@ -294,7 +308,7 @@ export async function run(opts: Options) {
       if (object(row)) handle(row)
     }
   }
-  const code = await proc.exited
+  const code = proc ? await proc.exited : 0
   const stderr = (await err).trim()
   const took = await Promise.race([state.command ? state.command.exited : Promise.resolve(undefined), Bun.sleep(15_000).then(() => "running" as const)])
   if (took === "running") state.command?.kill()
