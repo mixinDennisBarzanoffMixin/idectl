@@ -24,6 +24,7 @@ type Hit = {
   stack: string[]
   library: number
   locals: { name: string; type: string; value: string }[]
+  why?: string
   more: number
   exprs: { expr: string; value: string }[]
 }
@@ -326,6 +327,7 @@ export function report(out: Awaited<ReturnType<typeof run>>) {
     hit.stack.forEach((row, index) => lines.push(`  #${index} ${row.replace("/workspace/", "").replace(`${root}/`, "")}`))
     if (hit.library) lines.push(`  (+ ${hit.library} library frames in the top 40)`)
     lines.push("locals:")
+    if (hit.why) lines.push(`  (${hit.why})`)
     hit.locals.forEach((row) => lines.push(`  ${row.name}: ${row.type} = ${row.value}`))
     if (hit.more) lines.push(`  … ${hit.more} more`)
     if (hit.exprs.length) {
