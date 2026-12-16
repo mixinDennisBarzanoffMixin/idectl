@@ -13,7 +13,7 @@ import { decode, generated, inline, original, type SourceMap } from "./sourcemap
  * is found through the source map the dev server sent with the module, so FILE:LINE is the source line.
  */
 type Event = { method: string; params: any }
-type Link = { urls: Map<string, string>; send(method: string, params?: object): Promise<any>; on(fn: (event: Event) => void): void; close(): void; early: Event[]; label: string }
+export type Link = { urls: Map<string, string>; send(method: string, params?: object): Promise<any>; on(fn: (event: Event) => void): void; close(): void; early: Event[]; label: string }
 type Remote = { type: string; subtype?: string; className?: string; value?: unknown; unserializableValue?: string; description?: string; objectId?: string }
 type Prop = { name: string; value?: Remote; enumerable?: boolean }
 type Row = { name: string; type: string; value: string }
@@ -26,7 +26,7 @@ export class Refusal extends Error {
   }
 }
 
-export type WebOptions = { throw?: boolean; specs: string[]; exprs: string[]; match?: string; cdp?: string; target?: string; script?: string; when?: string; timeout: number; depth: number; cmd: string[] }
+export type WebOptions = { plain?: boolean; service?: string; throw?: boolean; specs: string[]; exprs: string[]; match?: string; cdp?: string; target?: string; script?: string; when?: string; timeout: number; depth: number; cmd: string[] }
 
 const secret = /(token|password|passwd|credential|cookie|secret|api[-_]?key|session[-_]?id|authorization|bearer)/i
 const credential = /(eyJ[\w-]{10,}\.[\w-]{10,}\.[\w-]*|\bBearer\s+\S{8,}|[A-Za-z0-9+/_=]{40,})/
@@ -113,10 +113,15 @@ async function socket(endpoint: string, target: string | undefined, scripts: Reg
   })) as { type: string; url: string; title: string; webSocketDebuggerUrl?: string }[]
   const page = list.find((row) => row.webSocketDebuggerUrl && (target ? `${row.url} ${row.title}`.includes(target) : row.type === "page" || row.type === "node"))
   if (!page?.webSocketDebuggerUrl) throw new Refusal("unreachable", `${base} has no page${target ? ` matching ${target}` : ""} to debug (${list.map((row) => row.url).join(", ") || "none open"})`)
-  const ws = new WebSocket(page.webSocketDebuggerUrl)
+  return open(page.webSocketDebuggerUrl, page.url, scripts)
+}
+
+/** One inspector WebSocket. Bun's has no listing and sends plain file paths as script URLs; they are made file: URLs here. */
+export async function open(url: string, label: string, scripts: RegExp): Promise<Link> {
+  const ws = new WebSocket(url)
   await new Promise<void>((resolve, reject) => {
     ws.onopen = () => resolve()
-    ws.onerror = () => reject(new Refusal("unreachable", `${page.webSocketDebuggerUrl} refused the connection; another debugger may be attached`))
+    ws.onerror = () => reject(new Refusal("unreachable", `${url} refused the connection; another debugger may be attached`))
   })
   const early: Event[] = []
   const listeners: ((event: Event) => void)[] = []
@@ -131,6 +136,7 @@ async function socket(endpoint: string, target: string | undefined, scripts: Reg
       return row.error ? wait?.fail(new Error(row.error.message)) : wait?.ok(row.result)
     }
     if (row.method === "Debugger.scriptParsed") {
+      if (row.params.url.startsWith("/")) row.params.url = `file://${row.params.url}`
       urls.set(row.params.scriptId, row.params.url)
       if (!scripts.test(row.params.url)) return
     }
@@ -145,12 +151,17 @@ async function socket(endpoint: string, target: string | undefined, scripts: Reg
     })
   await send("Debugger.disable").catch(() => undefined)
   await send("Debugger.enable")
-  return { early, urls, label: page.url, on: (fn) => listeners.push(fn), send, close: () => ws.close() }
+  // Bun's inspector (WebKit's protocol) starts with breakpoints off.
+  await send("Debugger.setBreakpointsActive", { active: true })
+  return { early, urls, label, on: (fn) => listeners.push(fn), send, close: () => ws.close() }
 }
 
-async function props(link: Link, id: string) {
-  const out = (await link.send("Runtime.getProperties", { objectId: id, ownProperties: true })) as { result: Prop[] }
-  return out.result.filter((row) => row.enumerable && row.value && row.name !== "__proto__")
+/** An object's own properties; a scope's variables count even when not enumerable (WebKit marks `let` and `const` so). */
+async function props(link: Link, id: string, scope = false) {
+  // CDP answers `result`, WebKit's protocol (Bun) `properties`.
+  const out = (await link.send("Runtime.getProperties", { objectId: id, ownProperties: true })) as { result?: Prop[]; properties?: Prop[] }
+  const rows = Array.isArray(out.result) ? out.result : Array.isArray(out.properties) ? out.properties : []
+  return rows.filter((row) => (scope || row.enumerable) && row.value && row.name !== "__proto__")
 }
 
 /** A value as text: primitives whole, objects to `depth` levels, at most 8 children each and a budget of protocol calls. */
@@ -184,6 +195,9 @@ async function load(link: Link, script: { scriptId: string; url: string; sourceM
         return at.protocol === "file:" ? fs.readFileSync(at, "utf8") : await (await fetch(at)).text()
       })()
   if (text) return { map: JSON.parse(text) as SourceMap, at: new URL(named!, base) }
+  // Bun names an inline map in the script's own `sourceMapURL`.
+  const bun = named?.startsWith("data:") ? inline(`//# sourceMappingURL=${named}`) : undefined
+  if (bun) return { map: bun, at: new URL(base) }
   const code = ((await link.send("Debugger.getScriptSource", { scriptId: script.scriptId })) as { scriptSource: string }).scriptSource
   const map = inline(code)
   return map ? { map, at: new URL(base) } : undefined
@@ -222,6 +236,8 @@ async function read(link: Link, params: { callFrames: Frame[] }, opts: WebOption
     // Code the page evaluated from outside (a console, a test driver) has no URL.
     const raw = link.urls.get(frame.location.scriptId) || frame.url
     const url = raw ? new URL(raw).pathname : "(evaluated code)"
+    // A pod's checkout is /workspace: name its files as the checkout does.
+    const inside = url.startsWith("/workspace/") ? url.slice("/workspace/".length) : undefined
     const got = await maps(frame.location.scriptId)
     const at = got && original(got.rows, frame.location.lineNumber, frame.location.columnNumber)
     // A source inside the checkout is named by its path there; otherwise by the URL the page served it at.
@@ -235,16 +251,22 @@ async function read(link: Link, params: { callFrames: Frame[] }, opts: WebOption
         return undefined
       }
     })()
-    return { text: `${name(frame)}  ${own ?? url}:${at ? at.line : `${frame.location.lineNumber + 1} (generated)`}`, line: at?.line, source: at && got ? got.map.sourcesContent?.[at.source] : undefined }
+    // Node runs TypeScript by blanking its types, so a script without a map still has its source's own lines.
+    const line = at ? at.line : opts.plain ? frame.location.lineNumber + 1 : undefined
+    const source = at && got ? got.map.sourcesContent?.[at.source] : inside && opts.plain ? fs.readFileSync(path.join(root, inside), "utf8") : undefined
+    return { text: `${name(frame)}  ${inside ?? own ?? url}:${line ?? `${frame.location.lineNumber + 1} (generated)`}`, line, source }
   }
   const frames = await Promise.all(params.callFrames.slice(0, 8).map(where))
-  const scopes = top.scopeChain.filter((row) => ["local", "block", "catch", "closure", "with"].includes(row.type) && row.object.objectId).slice(0, 4)
-  const found = await Promise.all(scopes.map((row) => props(link, row.object.objectId!).catch(() => [])))
-  const all = found.flat()
+  const scopes = top.scopeChain.filter((row) => ["local", "block", "catch", "closure", "with", "nestedLexical"].includes(row.type) && row.object.objectId).slice(0, 4)
+  const found = await Promise.all(scopes.map((row) => props(link, row.object.objectId!, true).catch(() => [])))
+  // Functions and classes are the module around the line, not its values; Bun's numbered slots are its own.
+  const all = found.flat().filter((row) => row.value?.type !== "function" && !/^\d+$/.test(row.name))
   const locals = await Promise.all(all.slice(0, 30).map(async (row) => ({ name: row.name, type: kind(row.value!), value: secret.test(row.name) ? hidden : clean(await render(link, row.value!, opts.depth, budget)) })))
   const exprs = await Promise.all(opts.exprs.map(async (expr) => {
     const out = await link.send("Debugger.evaluateOnCallFrame", { callFrameId: top.callFrameId, expression: expr, silent: true }).catch((err: Error) => ({ exceptionDetails: { text: err.message } }))
     if (out.exceptionDetails) return { expr, value: `error: ${out.exceptionDetails.exception?.description?.split("\n")[0] ?? out.exceptionDetails.text}` }
+    // WebKit answers a throw with the exception as the result.
+    if (out.wasThrown) return { expr, value: `error: ${String(out.result.description).split("\n")[0]}` }
     return { expr, value: secret.test(expr) ? hidden : clean(await render(link, out.result, opts.depth, budget)) }
   }))
   return { function: name(top), stack: frames.map((row) => row.text), locals, more: Math.max(0, all.length - 30), exprs, line: frames[0].line ?? top.location.lineNumber + 1, text: (frames[0].source ?? "").split("\n")[(frames[0].line ?? 1) - 1]?.trim() ?? "" }
@@ -252,7 +274,6 @@ async function read(link: Link, params: { callFrames: Frame[] }, opts: WebOption
 
 export async function run(opts: WebOptions) {
   const clock = Date.now()
-  const log = (text: string) => void Bun.write(Bun.stderr, `[+${round(Date.now() - clock)}] ${text}\n`)
   if (!opts.cmd.length) throw new Error("catch needs the command that makes the line run: catch FILE:LINE -- COMMAND ...")
   const points = (opts.throw ? [] : opts.specs).map((spec) => {
     const match = /^(.+):(\d+)$/.exec(spec)
@@ -264,40 +285,56 @@ export async function run(opts: WebOptions) {
   const pattern = opts.throw ? /^$/ : opts.script ? new RegExp(opts.script) : new RegExp(`^https?://[^/]+${escape(served(point.file))}(\\?.*)?$`)
   const file = cfg.frontend?.bridge ? home(cfg.frontend.bridge) : undefined
   const link = await (opts.cdp ? socket(opts.cdp, opts.target, pattern) : file ? bridge(file, opts.target, pattern) : Promise.reject(new Refusal("unreachable", "no page to attach to: pass --cdp http://127.0.0.1:PORT, or set frontend.bridge in idectl.json")))
-  const state = { hit: undefined as Hit | undefined, strays: 0, ids: [] as string[], paused: undefined as ((hit: Hit) => void) | undefined, command: undefined as ReturnType<typeof Bun.spawn> | undefined, output: "", landed: 0, trail: [] as string[] }
-  const maps = mapper(link, new Map(link.early.filter((row) => row.method === "Debugger.scriptParsed").map((row) => [row.params.scriptId as string, row.params])))
-  try {
-    log(`attached to ${link.label}`)
+  const url = cfg.frontend ? (await Bun.file(cfg.env).text()).match(new RegExp(`^${cfg.frontend.url}=(.+)$`, "m"))?.[1]?.replace(/^["']|["']$/g, "") : undefined
+  return session({ links: [link], pattern, env: { IDECTL_URL: url ?? "", IDECTL_SERVICE: "frontend" }, label: link.label }, opts, point, clock)
+}
+
+/**
+ * Stop on one line (or the first uncaught exception) in every inspector in `links` while the command runs: the first
+ * stop that is ours is read and the process let go at once. A browser has one link; a pool of Node workers has several.
+ */
+export async function session(target: { links: Link[]; pattern: RegExp; env: Record<string, string>; label: string }, opts: WebOptions, point: { file: string; line: number }, clock: number) {
+  const log = (text: string) => void Bun.write(Bun.stderr, `[+${round(Date.now() - clock)}] ${text}\n`)
+  const pattern = target.pattern
+  const state = { hit: undefined as Hit | undefined, strays: 0, ids: [] as { link: Link; id: string }[], command: undefined as ReturnType<typeof Bun.spawn> | undefined, output: "", landed: 0, trail: [] as string[] }
+  const maps = new Map(target.links.map((link) => [link, mapper(link, new Map(link.early.filter((row) => row.method === "Debugger.scriptParsed").map((row) => [row.params.scriptId as string, row.params])))]))
+  const arm = async (link: Link) => {
     if (opts.throw) {
       // The first exception nobody catches, or a promise rejection nobody handles: stop where it is thrown.
       await link.send("Debugger.setPauseOnExceptions", { state: "uncaught" })
-      log("stopping on the first uncaught exception")
-    } else {
-      const parsed = link.early.filter((row) => row.method === "Debugger.scriptParsed")
-      if (!parsed.length) throw new Refusal("not loaded", `${path.relative(root, point.file)} is not loaded in the page (looked for ${opts.script ? pattern.source : served(point.file)}): open the screen that uses it, then catch again`)
-      // The page can hold several copies of a module (hot reloads); the newest is the one that runs.
-      const script = parsed[parsed.length - 1].params as { scriptId: string; url: string; sourceMapURL?: string }
-      const loaded = await load(link, script)
-      if (!loaded) throw new Refusal("no source map", `${script.url} carries no source map, so ${point.line} cannot be mapped to the code the page runs`)
-      const index = Math.max(0, which(loaded.map, loaded.at, point.file))
-      const spot = generated(loaded.map, index, point.line)
-      if (!spot) throw new Refusal("no code", `no code at ${path.relative(root, point.file)}:${point.line} or after it in the page's ${path.basename(point.file)}`)
-      state.landed = spot.source
-      const set = (await link.send("Debugger.setBreakpointByUrl", { urlRegex: pattern.source, lineNumber: spot.line, columnNumber: spot.column, ...(opts.when && { condition: opts.when }) })) as { breakpointId: string; locations: unknown[] }
-      state.ids.push(set.breakpointId)
-      if (!set.locations.length) throw new Refusal("no code", `the page's debugger found no code at ${path.relative(root, point.file)}:${point.line}`)
-      if (process.env.IDECTL_TRACE) log(`generated ${spot.line}:${spot.column}; locations ${JSON.stringify(set.locations)}`)
-      log(`breakpoint on source line ${spot.source}${spot.source === point.line ? "" : ` (the first line with code after ${point.line})`}`)
+      return
     }
+    const parsed = link.early.filter((row) => row.method === "Debugger.scriptParsed")
+    if (!parsed.length) throw new Refusal("not loaded", `${path.relative(root, point.file)} is not loaded in ${link.label} (looked for ${opts.script || opts.plain ? pattern.source : served(point.file)}): ${opts.plain ? "the process has not imported it yet" : "open the screen that uses it"}, then catch again`)
+    // The page can hold several copies of a module (hot reloads); the newest is the one that runs.
+    const script = parsed[parsed.length - 1].params as { scriptId: string; url: string; sourceMapURL?: string }
+    const loaded = await load(link, script)
+    if (!loaded && !opts.plain) throw new Refusal("no source map", `${script.url} carries no source map, so ${point.line} cannot be mapped to the code the page runs`)
+    const spot = loaded ? generated(loaded.map, Math.max(0, which(loaded.map, loaded.at, point.file)), point.line) : { line: point.line - 1, column: 0, source: point.line }
+    if (!spot) throw new Refusal("no code", `no code at ${path.relative(root, point.file)}:${point.line} or after it in the page's ${path.basename(point.file)}`)
+    state.landed = spot.source
+    const set = (await link.send("Debugger.setBreakpointByUrl", { urlRegex: pattern.source, lineNumber: spot.line, columnNumber: spot.column, ...(opts.when && { condition: opts.when }) })) as { breakpointId: string; locations: unknown[] }
+    state.ids.push({ link, id: set.breakpointId })
+    if (!set.locations.length) throw new Refusal("no code", `the debugger of ${link.label} found no code at ${path.relative(root, point.file)}:${point.line}`)
+    if (process.env.IDECTL_TRACE) log(`generated ${spot.line}:${spot.column}; locations ${JSON.stringify(set.locations)}`)
+    log(`breakpoint on source line ${spot.source}${spot.source === point.line ? "" : ` (the first line with code after ${point.line})`}`)
+  }
+  try {
+    log(`attached to ${target.label}`)
+    // A pool's workers may not all have loaded the module: one armed worker is enough, none is a refusal.
+    const armed = await Promise.allSettled(target.links.map(arm))
+    const failed = armed.flatMap((row) => (row.status === "rejected" ? [row.reason as unknown] : []))
+    if (failed.length === armed.length) throw failed[0]
+    if (opts.throw) log("stopping on the first uncaught exception")
     const done = new Promise<void>((resolve) => {
-      link.on((event) => {
-        state.trail.push(`[+${round(Date.now() - clock)}] event ${event.method} ${JSON.stringify(event.params).slice(0, 160)}`)
+      target.links.forEach((link) => link.on((event) => {
+        state.trail.push(`[+${round(Date.now() - clock)}] event ${event.method} ${String(JSON.stringify(event.params)).slice(0, 160)}`)
         if (event.method !== "Debugger.paused") return
-        const params = event.params as { callFrames: Frame[]; hitBreakpoints?: string[] }
+        const params = event.params as { callFrames: Frame[]; hitBreakpoints?: string[]; data?: { breakpointId?: string } }
         const reason = (event.params as { reason?: string }).reason
-        const ours = opts.throw ? reason === "exception" || reason === "promiseRejection" : state.ids.some((id) => params.hitBreakpoints?.includes(id))
+        const ours = opts.throw ? /^(exception|promiserejection)$/i.test(String(reason)) : state.ids.some((row) => params.hitBreakpoints?.includes(row.id) || params.data?.breakpointId === row.id)
         // Read it, then let go at once: a paused page is a frozen app.
-        const reading = ours ? read(link, params, opts, maps).then((row) => (opts.throw ? { ...row, error: String((event.params as { data?: { description?: string } }).data?.description ?? "").split("\n").slice(0, 4).map((row) => row.trim()).join(" | ") } : row)) : Promise.resolve(undefined)
+        const reading = ours ? read(link, params, opts, maps.get(link)!).then((row) => (opts.throw ? { ...row, error: String((event.params as { data?: { description?: string } }).data?.description ?? "").split("\n").slice(0, 4).map((row) => row.trim()).join(" | ") } : row)) : Promise.resolve(undefined)
         void reading.then(async (hit) => {
           if (hit && opts.match && !JSON.stringify([hit.locals, hit.exprs]).includes(opts.match)) {
             state.strays++
@@ -313,12 +350,11 @@ export async function run(opts: WebOptions) {
           log(`could not read the stop: ${err instanceof Error ? err.message : String(err)} (${link.urls.size} scripts known; frame script ${params.callFrames[0].location.scriptId} ${link.urls.get(params.callFrames[0].location.scriptId)})`)
           await link.send("Debugger.resume").catch(() => undefined)
         })
-      })
+      }))
     })
-    const url = cfg.frontend ? (await Bun.file(cfg.env).text()).match(new RegExp(`^${cfg.frontend.url}=(.+)$`, "m"))?.[1]?.replace(/^["']|["']$/g, "") : undefined
     log(`breakpoint armed; running: ${opts.cmd.join(" ")}`)
     const argv = opts.cmd.length === 1 && /\s/.test(opts.cmd[0]) ? ["sh", "-c", opts.cmd[0]] : opts.cmd
-    const env = { ...(globalThis.process.env as Record<string, string>), IDECTL_URL: url ?? "", IDECTL_SERVICE: "frontend" }
+    const env = { ...(globalThis.process.env as Record<string, string>), ...target.env }
     const child = Bun.spawn(argv, { cwd: root, stdin: "ignore", stdout: "pipe", stderr: "pipe", env })
     state.command = child
     const decoder = new TextDecoder()
@@ -332,12 +368,12 @@ export async function run(opts: WebOptions) {
     const outcome = await Promise.race([done.then(() => "hit" as const), finished.then(async () => (await Promise.race([done.then(() => "hit" as const), Bun.sleep(5000).then(() => "never" as const)]))), Bun.sleep(opts.timeout * 1000).then(() => "timeout" as const)])
     const took = await Promise.race([child.exited, Bun.sleep(outcome === "hit" ? 5_000 : 0).then(() => "running" as const)])
     if (took === "running") child.kill()
-    return { point, state, outcome, took, clock, link: link.label }
+    return { point, state, outcome, took, clock, link: target.label }
   } finally {
-    await Promise.all(state.ids.map((id) => link.send("Debugger.removeBreakpoint", { breakpointId: id }).catch(() => undefined)))
+    await Promise.all(state.ids.map((row) => row.link.send("Debugger.removeBreakpoint", { breakpointId: row.id }).catch(() => undefined)))
     // Switching the debugger off also resumes a page that is somehow still stopped.
-    await link.send("Debugger.disable").catch(() => undefined)
-    link.close()
+    await Promise.all(target.links.map((link) => link.send("Debugger.disable").catch(() => undefined)))
+    target.links.forEach((link) => link.close())
   }
 }
 

@@ -27,6 +27,14 @@ export type Frontend = Target & { browser: string; url: string; mounted: string;
 export type Kubernetes = { type: "kubernetes"; namespace: string; skip: string[]; manager?: { namespace: string; release: string } }
 /** A debugger-attach configuration for processes the services spawn themselves; `file` holds the inspect port the spawner reads. */
 export type Attach = { project: string; configuration: string; port: string; file: string; service?: string }
+/**
+ * A Node or Bun process in a development pod that `catch` stops through its inspector. `bun` services are started with
+ * `--inspect=127.0.0.1:PORT/dbg`; `node` ones are started with `--inspect-port=127.0.0.1:PORT` and opened with SIGUSR1,
+ * and every process whose command line contains `match` is one of them (a pool has several workers).
+ */
+export type Inspected = { id: string; workload: string; container: string; runtime: "bun" | "node"; match: string; port?: number; paths: string[] }
+/** The Python the runner starts in disposable sandboxes: `catch` asks the runner service to read one line of it. */
+export type Python = { service: string; root: string; sandbox: string; remap: Record<string, string> }
 export type Adapter = Kubernetes | { type: "none" }
 export type Config = {
   root: string
@@ -40,6 +48,8 @@ export type Config = {
   frontend?: Frontend
   services: Record<string, Service>
   attach: Record<string, Attach>
+  node: Record<string, Inspected>
+  python?: Python
   test?: {
     configuration: string
     file: string
@@ -137,6 +147,8 @@ export function load(dir: string): Config {
   const services = record(data.services, "services")
   const attach = data.attach === undefined ? {} : record(data.attach, "attach")
   const test = data.test === undefined ? undefined : record(data.test, "test")
+  const node = data.node === undefined ? {} : record(data.node, "node")
+  const python = data.python === undefined ? undefined : record(data.python, "python")
   if (!Object.keys(services).length) throw new Error(`${file}: services must define at least one service`)
   if (services.frontend) throw new Error(`${file}: frontend is reserved; configure it under frontend`)
   return {
@@ -182,6 +194,20 @@ export function load(dir: string): Config {
         service: item.service === undefined ? undefined : text(item.service, `attach.${id}.service`),
       }]
     })),
+    node: Object.fromEntries(Object.entries(node).map(([id, value]) => {
+      const item = record(value, `node.${id}`)
+      const runtime = text(item.runtime, `node.${id}.runtime`)
+      if (runtime !== "bun" && runtime !== "node") throw new Error(`${file}: node.${id}.runtime must be bun or node`)
+      if (runtime === "bun" && typeof item.port !== "number") throw new Error(`${file}: node.${id}.port is the inspector port of a bun service`)
+      if (!Array.isArray(item.paths) || !item.paths.length || !item.paths.every((row) => typeof row === "string" && row)) throw new Error(`${file}: node.${id}.paths must list the source paths the process runs`)
+      return [id, { id, workload: text(item.workload, `node.${id}.workload`), container: text(item.container, `node.${id}.container`), runtime, match: text(item.match, `node.${id}.match`), port: typeof item.port === "number" ? item.port : undefined, paths: item.paths.filter((row): row is string => typeof row === "string") }]
+    })),
+    python: python ? {
+      service: text(python.service, "python.service"),
+      root: text(python.root, "python.root"),
+      sandbox: text(python.sandbox, "python.sandbox"),
+      remap: Object.fromEntries(Object.entries(record(python.remap ?? {}, "python.remap")).map(([from, to]) => [from, String(to)])),
+    } : undefined,
     test: test ? {
       configuration: text(test.configuration, "test.configuration"),
       file: text(test.file, "test.file"),

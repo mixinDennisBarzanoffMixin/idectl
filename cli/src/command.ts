@@ -51,9 +51,21 @@ if (args[0] === "catch") {
     else opts.specs.push(word)
   }
   if (!opts.specs.length && !opts.throw) throw new Error("usage: catch FILE:LINE [--expr EXPR]... -- COMMAND...   or   catch --throw [--service NAME | --cdp URL] -- COMMAND...")
-  // Browser and Node code is stopped through the running page's own debugger; a Rust service through its pod's process.
-  const web = opts.throw ? !opts.service : opts.specs.every((spec) => /\.(?:[cm]?[jt]sx?)(?::\d+)$/.test(spec))
-  const done = web
+  // A Python file or `--service python` is read in the runner's sandbox, a file or service of a Node or Bun pod through its inspector,
+  // other browser and Node code through the running page's own debugger, and a Rust service through its pod's process.
+  const script = opts.specs.length > 0 && opts.specs.every((spec) => /\.(?:[cm]?[jt]sx?)(?::\d+)$/.test(spec))
+  const kind = opts.specs.length && opts.specs.every((spec) => /\.py:\d+$/.test(spec)) || opts.service === "python" ? "python"
+    : (opts.throw || script) && (opts.service ? Boolean(cfg.node[opts.service]) : script && (await import("./catch-node")).owners(opts.specs[0].replace(/:\d+$/, "")).length > 0) ? "node"
+    : opts.throw ? (opts.service ? "rust" : "web") : script ? "web" : "rust"
+  const refused = async (err: unknown) => {
+    if (err instanceof (await import("./catch-web")).Refusal) return { ok: false, text: `catch: ${err.kind}: ${err.message}` }
+    throw err
+  }
+  const done = kind === "python"
+    ? await import("./catch-py").then(({ run, report }) => run(opts).then(report, refused))
+    : kind === "node"
+    ? await import("./catch-node").then(({ run }) => run(opts).then(async (out) => (await import("./catch-web")).report(out), refused))
+    : kind === "web"
     ? await import("./catch-web").then(({ run, report, Refusal }) =>
         run(opts).then(report, (err: unknown) => {
           if (err instanceof Refusal) return { ok: false, text: `catch: ${err.kind}: ${err.message}` }
