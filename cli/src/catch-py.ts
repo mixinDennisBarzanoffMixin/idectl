@@ -92,11 +92,24 @@ export async function run(opts: WebOptions) {
   }
 }
 
+/**
+ * The sandbox resolves the asked line in its own copy of the file, and a sandbox that was warm before an edit has the
+ * file from before it: the same number is then other code. Says so, unless the line it stopped on is the checkout's.
+ */
+function stale(file: string, line: number, ran: string) {
+  const here = fs.readFileSync(file, "utf8").split("\n")[line - 1]?.trim()
+  if (here === ran) return
+  const name = `${path.relative(root, file)}:${line}`
+  return `catch: not a hit. ${name} is ${here === undefined ? "past the end of the file" : `\`${here}\``} here and \`${ran}\` in the sandbox that ran: it got the file before your last edit. Wait a few seconds and run the command again.`
+}
+
 export function report(res: Awaited<ReturnType<typeof run>>) {
   const where = res.point.line === 0 ? "an uncaught exception" : `${path.relative(root, res.point.file)}:${res.point.line}`
   const elapsed = round(Date.now() - res.clock)
   const status = res.took === "running" ? "still running (stopped by catch)" : `exit ${String(res.took)}`
   if (res.seen.failed) return { ok: false, text: `catch: ${res.seen.failed}` }
+  const old = res.seen.hit && res.point.line !== 0 ? stale(res.point.file, res.seen.landed || res.seen.hit.line, res.seen.hit.text) : undefined
+  if (old) return { ok: false, text: old }
   if (res.seen.hit) {
     const hit = res.seen.hit
     const head = res.point.line === 0 ? `THROWN ${hit.error || "an exception"} in ${hit.function} after ${elapsed}` : `HIT ${path.relative(root, res.point.file)}:${res.seen.landed || hit.line} in ${hit.function} after ${elapsed}`
