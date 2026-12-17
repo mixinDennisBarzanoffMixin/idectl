@@ -207,6 +207,13 @@ async function reach(item: Service) {
   throw new Refusal("unreachable", `${item.id} is running, but ${url}${item.health} through the environment answers ${last.text}; the line was not tried`)
 }
 
+/** The process's id in its own PID namespace: a container's, when it has one. */
+function inside(pid: number) {
+  const match = /^NSpid:\s+(.+)$/m.exec(fs.readFileSync(`/proc/${pid}/status`, "utf8"))
+  if (!match) throw new Error(`/proc/${pid}/status has no NSpid`)
+  return Number(match[1].trim().split(/\s+/).at(-1))
+}
+
 function tracer(pid: number) {
   const match = /^TracerPid:\s+(\d+)/m.exec(fs.readFileSync(`/proc/${pid}/status`, "utf8"))
   return match ? Number(match[1]) : 0
@@ -252,12 +259,17 @@ export async function run(opts: Options) {
   const config = path.join(dir, `${id}.json`)
   const finish = path.join(dir, `${id}.finish`)
   fs.writeFileSync(config, JSON.stringify({
-    pid: target.pid, root, binary: target.built, breakpoints: points, exprs: opts.exprs, match: opts.match, finish, timeout: opts.timeout, grace: 2,
+    pid: inside(target.pid), root, binary: target.built, breakpoints: points, exprs: opts.exprs, match: opts.match, finish, timeout: opts.timeout, grace: 2,
     trace: process_env().IDECTL_TRACE, throw: opts.throw === true, depth: opts.depth, width: 8, size: 160, frames: 8, locals: 30,
     settings: ["settings set symbols.enable-lldb-index-cache true", "settings set target.preload-symbols false", `settings set target.source-map /workspace ${root}`],
   }), { mode: 0o600 })
   const helper = path.join(import.meta.dir, "..", "lldb")
-  const proc = Bun.spawn(["sudo", "-n", "sh", "-c", `timeout ${Math.ceil(opts.timeout + 60)} "$0" -b -o "$1"; kill -CONT ${target.pid}`, lldb(), `script import sys; sys.path.insert(0, ${JSON.stringify(helper)}); import catch; catch.run(${JSON.stringify(config)})`], { stdin: "ignore", stdout: "pipe", stderr: "pipe" })
+  // LLDB runs inside the target's PID namespace, with a /proc of that namespace. lldb-server recognises the SIGSTOPs
+  // it stops threads with by their sender's pid, and the kernel reports a sender from outside the namespace as pid 0:
+  // from the host, every one of its own stops looks like a new signal, and the first stop it must resume from (a
+  // service forking a child) becomes an endless loop of SIGSTOP stops.
+  const enter = `nsenter -t ${target.pid} -p unshare -m sh -c 'mount -t proc proc /proc && exec "$@"' lldb "$0" -b -o "$1"`
+  const proc = Bun.spawn(["sudo", "-n", "sh", "-c", `timeout ${Math.ceil(opts.timeout + 60)} ${enter}; kill -CONT ${target.pid}`, lldb(), `script import sys; sys.path.insert(0, ${JSON.stringify(helper)}); import catch; catch.run(${JSON.stringify(config)})`], { stdin: "ignore", stdout: "pipe", stderr: "pipe" })
   const err = new Response(proc.stderr).text()
   const state: { hit?: Hit; command?: ReturnType<typeof Bun.spawn>; output: string; result?: string; strays?: number; failed?: string; breakpoints: { id: number; locations: number }[]; timing: Record<string, number> } = { output: "", breakpoints: [], timing: {} }
   const decoder = new TextDecoder()
