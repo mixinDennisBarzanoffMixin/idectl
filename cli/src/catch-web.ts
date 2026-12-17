@@ -313,7 +313,8 @@ export async function session(target: { links: Link[]; pattern: RegExp; env: Rec
     const spot = loaded ? generated(loaded.map, Math.max(0, which(loaded.map, loaded.at, point.file)), point.line) : { line: point.line - 1, column: 0, source: point.line }
     if (!spot) throw new Refusal("no code", `no code at ${path.relative(root, point.file)}:${point.line} or after it in the page's ${path.basename(point.file)}`)
     state.landed = spot.source
-    const set = (await link.send("Debugger.setBreakpointByUrl", { urlRegex: pattern.source, lineNumber: spot.line, columnNumber: spot.column, ...(opts.when && { condition: opts.when }) })) as { breakpointId: string; locations: unknown[] }
+    // CDP takes the condition on the call, WebKit's protocol (Bun) in `options`; each ignores the other's.
+    const set = (await link.send("Debugger.setBreakpointByUrl", { urlRegex: pattern.source, lineNumber: spot.line, columnNumber: spot.column, ...(opts.when && { condition: opts.when, options: { condition: opts.when } }) })) as { breakpointId: string; locations: unknown[] }
     state.ids.push({ link, id: set.breakpointId })
     if (!set.locations.length) throw new Refusal("no code", `the debugger of ${link.label} found no code at ${path.relative(root, point.file)}:${point.line}`)
     if (process.env.IDECTL_TRACE) log(`generated ${spot.line}:${spot.column}; locations ${JSON.stringify(set.locations)}`)
