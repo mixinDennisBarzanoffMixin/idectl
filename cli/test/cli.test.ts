@@ -23,8 +23,7 @@ test("replace-mode services launch only inside a managed session and request rep
   const error = await new Response(proc.stderr).json()
   expect(await proc.exited).toBe(1)
   expect(await output).toBe("")
-  expect(error).toMatchObject({ code: "environment_repair_required", retryable: false })
-  expect(error.error).toContain("debug up worker")
+  expect(error.error).toContain("route was removed")
   expect(context("worker").state).toEqual(before)
 })
 

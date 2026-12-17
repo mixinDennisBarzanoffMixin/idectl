@@ -303,7 +303,7 @@ export async function main() {
     print(value)
     return value.ok ? 0 : 2
   }
-  const gone = (what: string) => { throw new Error(`${what} was removed: it built a second copy of the service and swapped it in with Telepresence (87 s to 6 min). Stop a running service with ${name} catch FILE:LINE -- COMMAND (docs/debugging.md)`) }
+  const gone = (what: string) => { throw new Error(`${what} was removed: it built a second copy of the service and swapped it in with Telepresence (87 s to 6 min). Stop a running service with idectl catch FILE:LINE -- COMMAND (docs/debugging.md)`) }
   if (group === "route" || group === "unroute") {
     gone(`${group}`)
     const name = args.shift()

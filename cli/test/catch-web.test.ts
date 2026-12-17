@@ -101,5 +101,5 @@ test("a module the page has not loaded says so", async () => {
   const proc = Bun.spawn(["bun", cli, "catch", path.join(example, "web/src/index.ts") + ":1", "--cdp", `http://127.0.0.1:${state.port}`, "--", "true"], { cwd: example, stdout: "pipe", stderr: "pipe" })
   const out = await new Response(proc.stdout).text()
   expect(await proc.exited).toBe(1)
-  expect(out).toContain("not loaded in the page")
+  expect(out).toContain("web/src/index.ts is not loaded in http://127.0.0.1")
 }, 30_000)
