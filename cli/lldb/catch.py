@@ -8,6 +8,7 @@ address, and anything named or typed like a secret is replaced before it leaves 
 import datetime
 import glob
 import json
+import sys
 import os
 import re
 import time
@@ -294,6 +295,26 @@ def formatters(pid, found=None):
     return ["command script import %s" % found[0]] + ([] if registers or not os.path.exists(commands) else ["command source %s" % commands])
 
 
+def bound():
+    """A local that was moved out or is not yet assigned holds garbage, and the toolchain's HashMap printer walks
+    `capacity` slots: unbounded, one such local in a panicking frame hangs the debugger. Show it as empty instead."""
+    providers = sys.modules.get("lldb_providers")
+    if not providers:
+        return
+    cls = providers.StdHashMapSyntheticProvider
+    walk = cls.update
+
+    def update(self):
+        table = self.table().GetChildMemberWithName("table")
+        slots = table.GetChildMemberWithName("bucket_mask").GetValueAsUnsigned() + 1
+        if slots > 1 << 20 or table.GetChildMemberWithName("items").GetValueAsUnsigned() > slots:
+            self.size, self.valid_indices = 0, []
+            return
+        walk(self)
+
+    cls.update = update
+
+
 def absent(frame, cmd):
     """One line on why a frame shows no locals."""
     fn = frame.GetDisplayFunctionName() or frame.GetFunctionName() or "this function"
@@ -332,6 +353,7 @@ def run(path):
         res = cmd(text)
         if cfg.get("trace"):
             open(cfg["trace"], "a").write("%s -> ok=%s %s%s\n" % (text[:90], res.Succeeded(), res.GetOutput() or "", res.GetError() or ""))
+    bound()
     emit(event="attached", seconds=round(time.time() - started, 2), threads=process.GetNumThreads())
     # --throw: every Rust panic passes through these, wherever it starts.
     marks = [target.BreakpointCreateByName(name) for name in ("rust_panic_with_hook", "rust_panic")] if cfg.get("throw") else [target.BreakpointCreateByLocation(spec["file"], spec["line"]) for spec in cfg["breakpoints"]]

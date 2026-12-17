@@ -338,7 +338,8 @@ export function report(out: Awaited<ReturnType<typeof run>>) {
     return { ok: true, text: lines.join("\n") }
   }
   if (out.state.result === "exited") return { ok: false, text: `${out.item.id} exited while waiting for ${where}` }
-  if (unresolved.length)
+  // --throw arms one name per toolchain generation: only none of them resolving means there is nothing to stop on.
+  if (out.panic ? unresolved.length === out.state.breakpoints.length && unresolved.length : unresolved.length)
     return { ok: false, text: `no code at ${where} in the running ${out.item.id} binary: the line is not executable code, or belongs to a crate that binary does not use. Nothing was caught; command ${status}.` }
   if (out.state.result === "never_hit")
     return { ok: false, text: `never hit: ${out.state.strays ? `the line ran ${out.state.strays} time${out.state.strays === 1 ? "" : "s"} for other requests, none carrying the --match text; ` : ""}the command finished (${status}) and ${where} did not run in ${out.item.id} (the breakpoint was armed on ${out.state.breakpoints.length} location set${out.state.breakpoints.length === 1 ? "" : "s"}; ${out.url ? `${out.url} was reachable` : "no HTTP address to probe"}). Output tail:\n${out.state.output.trim().split("\n").slice(-6).join("\n")}` }
