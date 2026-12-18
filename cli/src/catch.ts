@@ -208,9 +208,74 @@ function inside(pid: number) {
   return Number(match[1].trim().split(/\s+/).at(-1))
 }
 
+function status(pid: number) {
+  try {
+    return fs.readFileSync(`/proc/${pid}/status`, "utf8")
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return ""
+    throw error
+  }
+}
+
 function tracer(pid: number) {
-  const match = /^TracerPid:\s+(\d+)/m.exec(fs.readFileSync(`/proc/${pid}/status`, "utf8"))
+  const match = /^TracerPid:\s+(\d+)/m.exec(status(pid))
   return match ? Number(match[1]) : 0
+}
+
+/** True while a process with this pid exists. */
+function alive(pid: number) {
+  try {
+    process.kill(pid, 0)
+    return true
+  } catch (err) {
+    return (err as NodeJS.ErrnoException).code === "EPERM"
+  }
+}
+
+/**
+ * A `catch` that was killed (SIGKILL, a closed terminal) cannot clean up: its LLDB keeps the service attached until its own
+ * timeout, and every later catch says "busy". Each catch writes its owner and target into a config file; a config whose owner
+ * is gone and whose target is this one is a dead session, so its whole process tree is stopped and the target resumed.
+ * Whatever else traces the target (a person's IDE) is left alone and reported as busy.
+ */
+function reap(target: number, tracing: number) {
+  const dir = path.join(cfg.state, "catch")
+  const dead = (fs.existsSync(dir) ? fs.readdirSync(dir) : [])
+    .filter((name) => name.endsWith(".json"))
+    .flatMap((name) => {
+      const file = path.join(dir, name)
+      const row = (() => {
+        try {
+          return JSON.parse(fs.readFileSync(file, "utf8")) as { owner?: number; host?: number }
+        } catch {
+          return undefined
+        }
+      })()
+      return row && row.host === target && typeof row.owner === "number" && !alive(row.owner) ? [file] : []
+    })
+  if (!dead.length) return false
+  const pids = debuggerPids(dead)
+  Bun.spawnSync(["sudo", "-n", "kill", "-KILL", String(tracing), ...pids])
+  Bun.spawnSync(["sudo", "-n", "kill", "-CONT", String(target)])
+  dead.forEach((file) => {
+    fs.rmSync(file, { force: true })
+    fs.rmSync(file.replace(/\.json$/, ".finish"), { force: true })
+  })
+  return true
+}
+
+function debuggerPids(configs: string[]) {
+  return fs.readdirSync("/proc").flatMap((name) => {
+    if (!/^\d+$/.test(name)) return []
+    try {
+      const line = fs.readFileSync(`/proc/${name}/cmdline`, "utf8")
+      return configs.some((file) => line.includes(file)) ? [name] : []
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code
+      if (code === "ENOENT" || code === "ESRCH" || code === "EACCES" || code === "EPERM") return []
+      throw error
+    }
+  })
 }
 
 export type Options = { throw?: boolean; specs: string[]; exprs: string[]; match?: string; service?: string; timeout: number; ready: number; depth: number; cmd: string[]; trigger?: Trigger }
@@ -245,7 +310,15 @@ export async function run(opts: Options) {
   log(`${item.id}: waiting for ${item.workload} to run the current source`)
   const target = await ready(item, bin, opts.ready, log)
   const url = await reach(item)
-  const other = tracer(target.pid)
+  const other = await (async () => {
+    const first = tracer(target.pid)
+    if (!first || !reap(target.pid, first)) return first
+    log(`${item.id}: stopped the debugger a killed catch left attached (pid ${first})`)
+    // The kernel releases the target when its tracer is gone; give it a moment.
+    const until = Date.now() + 3000
+    while (tracer(target.pid) && Date.now() < until) await Bun.sleep(100)
+    return tracer(target.pid)
+  })()
   if (other) throw new Refusal("busy", `${item.id} (pid ${target.pid}) is already being debugged by pid ${other}; finish or stop that session first`)
   log(`${item.id}: pid ${target.pid}, attaching`)
 
@@ -254,10 +327,19 @@ export async function run(opts: Options) {
   const id = crypto.randomUUID().slice(0, 8)
   const config = path.join(dir, `${id}.json`)
   const finish = path.join(dir, `${id}.finish`)
+  const settings = [
+    "settings set symbols.enable-lldb-index-cache true",
+    "settings set target.preload-symbols false",
+    `settings set target.source-map /workspace ${root}`,
+    // Keep the CLI's event thread out of Python formatters while catch reads a stop.
+    "settings set frame-format ${function.name}",
+    "settings set thread-format ${thread.id}",
+    "settings set thread-stop-format ${thread.id}",
+  ]
   fs.writeFileSync(config, JSON.stringify({
-    pid: inside(target.pid), root, binary: target.built, breakpoints: points, exprs: opts.exprs, match: opts.match, finish, timeout: opts.timeout, grace: 2,
+    owner: process.pid, host: target.pid, pid: inside(target.pid), root, binary: target.built, breakpoints: points, exprs: opts.exprs, match: opts.match, finish, timeout: opts.timeout, grace: 2,
     trace: process_env().IDECTL_TRACE, throw: opts.throw === true, depth: opts.depth, width: 8, size: 160, frames: 8, locals: 30,
-    settings: ["settings set symbols.enable-lldb-index-cache true", "settings set target.preload-symbols false", `settings set target.source-map /workspace ${root}`],
+    settings,
   }), { mode: 0o600 })
   const helper = path.join(import.meta.dir, "..", "lldb")
   // LLDB runs inside the target's PID namespace, with a /proc of that namespace. lldb-server recognises the SIGSTOPs
@@ -267,7 +349,8 @@ export async function run(opts: Options) {
   const enter = `nsenter -t ${target.pid} -p unshare -m sh -c 'mount -t proc proc /proc && exec "$@"' lldb "$0" -b -o "$1"`
   const proc = Bun.spawn(["sudo", "-n", "sh", "-c", `timeout ${Math.ceil(opts.timeout + 60)} ${enter}; kill -CONT ${target.pid}`, lldb, `script import sys; sys.path.insert(0, ${JSON.stringify(helper)}); import catch; catch.run(${JSON.stringify(config)})`], { stdin: "ignore", stdout: "pipe", stderr: "pipe" })
   const err = new Response(proc.stderr).text()
-  const state: { hits: Hit[]; command?: ReturnType<typeof spawn>; result?: string; strays?: number; failed?: string; breakpoints: { id: number; locations: number }[]; timing: Record<string, number> } = { hits: [], breakpoints: [], timing: {} }
+  const state: { hits: Hit[]; command?: ReturnType<typeof spawn>; result?: string; strays?: number; failed?: string; stalled?: string; breakpoints: { id: number; locations: number }[]; timing: Record<string, number> } = { hits: [], breakpoints: [], timing: {} }
+  let watchdog: ReturnType<typeof setTimeout> | undefined
   const decoder = new TextDecoder()
   const buffer = { text: "" }
   const handle = async (row: Record<string, unknown>) => {
@@ -286,7 +369,19 @@ export async function run(opts: Options) {
       const env = { IDECTL_URL: url || "", IDECTL_HEALTH: item.health || "", IDECTL_SERVICE: item.id }
       const child = opts.trigger ? await opts.trigger(env) : spawn(opts.cmd, env)
       state.command = child
-      void child.exited.then(() => fs.writeFileSync(finish, ""))
+      void child.exited.then(() => {
+        fs.writeFileSync(finish, "")
+        watchdog = setTimeout(() => {
+          if (state.result || state.failed || !fs.existsSync(config)) return
+          const stat = status(target.pid).split("\n").filter((row) => /^(State|TracerPid):/.test(row)).join(" ").replace(/\s+/g, " ")
+          state.stalled = `the debugger did not finish within 14 s of the command ending (target: ${stat})`
+          const pids = debuggerPids([config])
+          const tracing = tracer(target.pid)
+          if (tracing > 0) pids.push(String(tracing))
+          if (pids.length) Bun.spawnSync(["sudo", "-n", "kill", "-KILL", ...pids])
+          if (tracing > 0) Bun.spawnSync(["sudo", "-n", "kill", "-CONT", String(target.pid)])
+        }, 14_000).unref()
+      })
     }
   }
   try {
@@ -308,6 +403,7 @@ export async function run(opts: Options) {
   } finally {
     fs.writeFileSync(finish, "")
     await proc.exited
+    clearTimeout(watchdog)
     fs.rmSync(config, { force: true })
     fs.rmSync(finish, { force: true })
   }
@@ -327,6 +423,7 @@ export function report(out: Awaited<ReturnType<typeof run>>) {
     if (/sudo/.test(out.stderr)) lines.push("The pod's process belongs to another user; attaching needs passwordless sudo (machine/setup).")
     return { ok: false, text: lines.join("\n") }
   }
+  if (out.state.stalled) return { ok: false, text: `catch failed: ${out.state.stalled}; command ${status}` }
   const unresolved = out.state.breakpoints.filter((row) => row.locations === 0)
   if (out.state.hits.length) {
     out.state.hits.forEach((hit) => {

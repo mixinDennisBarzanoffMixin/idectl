@@ -42,6 +42,7 @@ export async function dispatch(opts: Options) {
     else groups.set(key, { kind, specs: opts.throw ? [] : [spec], service })
   }
 
+  if (opts.wait && (!opts.cdp || groups.size !== 1 || !groups.has("web"))) throw new Error("--wait requires one JavaScript inspector target via --cdp")
   const runs = [...groups.values()].map((group) => async (trigger?: Trigger) => {
     const args = { ...opts, specs: group.specs, service: group.service, trigger }
     if (group.kind === "shell") return (await import("./catch-shell")).shell(args)
