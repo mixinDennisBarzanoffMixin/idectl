@@ -367,7 +367,7 @@ export async function run(opts: Options) {
     if (row.event === "done") { state.result = String(row.result); state.strays = Number(row.strays); log("process released") }
     if (row.event === "ready") {
       state.timing.ready = Date.now() - clock
-      log(`breakpoint armed; running: ${opts.cmd.join(" ")}`)
+      log(`breakpoint armed (service held ${row.held}s); running: ${opts.cmd.join(" ")}`)
       const env = { IDECTL_URL: url || "", IDECTL_HEALTH: item.health || "", IDECTL_SERVICE: item.id }
       const child = opts.trigger ? await opts.trigger(env) : spawn(opts.cmd, env)
       state.command = child
