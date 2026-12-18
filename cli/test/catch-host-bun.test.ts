@@ -42,7 +42,7 @@ afterAll(() => {
 async function catching(cdp: string) {
   const code = `
     import { run, report } from ${JSON.stringify(src)}
-    const out = await run({ specs: [${JSON.stringify(`${state.file}:5`)}], exprs: ["doubled"], cdp: ${JSON.stringify(cdp)}, timeout: 8, depth: 2, cmd: ["sleep", "1"] }).then(report, (err) => ({ ok: false, text: err.message }))
+    const out = await run({ specs: [${JSON.stringify(`${state.file}:5`)}], exprs: ["doubled"], cdp: ${JSON.stringify(cdp)}, timeout: 8, depth: 2, cmd: ["sleep", "1"] }).then(([result]) => report(result), (err) => ({ ok: false, text: err.message }))
     console.log(out.text)
     process.exit(0)`
   const proc = Bun.spawn(["bun", "-e", code], { cwd: example, stdout: "pipe", stderr: "pipe" })

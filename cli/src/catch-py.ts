@@ -2,6 +2,7 @@ import fs from "node:fs"
 import path from "node:path"
 import { root, command } from "./core"
 import { cfg } from "./config"
+import { spawn } from "./catch-trigger"
 import { Refusal, type WebOptions } from "./catch-web"
 
 /**
@@ -61,17 +62,10 @@ export async function run(opts: WebOptions) {
     seen.landed = rows.find((row) => row.landed)?.landed ?? 0
     seen.failed = rows.find((row) => row.failed)?.failed
   }
-  const output = { text: "" }
-  const decoder = new TextDecoder()
   try {
     log(`breakpoint armed: ask ${id} left for the runner (${opts.throw ? "first exception" : `${inside(point.file)}:${point.line}`}); running: ${opts.cmd.join(" ")}`)
-    const argv = opts.cmd.length === 1 && /\s/.test(opts.cmd[0]) ? ["sh", "-c", opts.cmd[0]] : opts.cmd
-    const child = Bun.spawn(argv, { cwd: root, stdin: "ignore", stdout: "pipe", stderr: "pipe", env: { ...(globalThis.process.env as Record<string, string>), IDECTL_SERVICE: "python" } })
-    const keep = async (stream: ReadableStream<Uint8Array>) => {
-      for await (const part of stream) output.text = (output.text + decoder.decode(part)).slice(-4000)
-    }
-    void keep(child.stdout)
-    void keep(child.stderr)
+    const env = { IDECTL_SERVICE: "python" }
+    const child = opts.trigger ? await opts.trigger(env) : spawn(opts.cmd, env)
     const finished = child.exited.then(() => true)
     const until = Date.now() + opts.timeout * 1000
     // The run's final frame writes the row; after the command ends, the last run may still be reporting.
@@ -85,7 +79,7 @@ export async function run(opts: WebOptions) {
     if (seen.hit) log("stopped on the line")
     const took = await Promise.race([child.exited, Bun.sleep(seen.hit ? 5000 : 0).then(() => "running" as const)])
     if (took === "running") child.kill()
-    return { point, seen, took, clock, output: output.text, id }
+    return { point, seen, took, clock, output: child.output.text, id }
   } finally {
     fs.rmSync(ask, { force: true })
     fs.rmSync(out, { force: true })

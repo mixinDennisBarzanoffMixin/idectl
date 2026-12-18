@@ -116,3 +116,9 @@ The configuration is a WebStorm `ChromiumRemoteDebugType` run configuration on t
 To debug a browser without a session, use `open PATH --url URL` and start the returned configuration, then pass its `browser.endpoint` as `debugEndpoint` to T3 `preview_open`. The IDE owns the JavaScript Debug session. Chrome remote attach uses an exclusive debugger channel and is rejected: sharing that connection with browser automation can leave stale suspension frames that cannot evaluate expressions.
 `ready PATH --url URL` checks each stage through the app's first render, using the frontend's `mounted` expression. It proves rendered content, not authentication or backend readiness.
 `test browser --ide webstorm --project PROJECT --url URL` reloads the app and exercises a breakpoint, inspection and a step; it needs a running session with no enabled breakpoints and resumes it afterwards.
+
+### Shell scripts and mixed breakpoints
+
+`idectl catch script.sh:64 --expr kind --expr charge -- ./script.sh ARG` reads Bash variables immediately before the shell executes the line. Use a variable name, positional parameter or `$?` as an expression. The trigger receives a temporary `BASH_ENV` so functions, subshells and child Bash scripts can report stops. A directly invoked script with a `/bin/sh` shebang runs under Bash for the catch. Use `bash script.sh` explicitly when calling it from a command chain. Lines inside an embedded awk program can be observed at the shell's awk invocation.
+
+Pass several `FILE:LINE` arguments to arm them before running one command. Each breakpoint reports its first matching stop and a missed breakpoint makes the catch fail. The first debugger's service address takes precedence when the trigger uses `IDECTL_URL`. For a local Bun process that already loaded its script, pass its inspector WebSocket URL to `--cdp`.

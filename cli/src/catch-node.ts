@@ -3,7 +3,7 @@ import path from "node:path"
 import { root, object, command, parse } from "./core"
 import { cfg } from "./config"
 import type { Inspected } from "./config"
-import { open, session, Refusal, type WebOptions } from "./catch-web"
+import { open, sessions, Refusal, type WebOptions } from "./catch-web"
 
 /**
  * `catch FILE.ts:LINE -- COMMAND` for a Node or Bun service in a development pod (the Python runner, the MCP server, the
@@ -112,7 +112,6 @@ export async function run(opts: WebOptions) {
     if (!match) throw new Error(`${spec} is not FILE:LINE`)
     return { file: path.resolve(root, match[1]), line: Number(match[2]) }
   })
-  if (!opts.throw && points.length !== 1) throw new Error("a catch takes one FILE:LINE")
   const point = points[0] ?? { file: root, line: 0 }
   const item = opts.throw ? (opts.service ? cfg.node[opts.service] : undefined) : find(point.file, opts.service)
   if (!item) throw new Refusal("service", `no Node or Bun service runs ${opts.throw ? "that" : path.relative(root, point.file)}; pass --service ${Object.keys(cfg.node).join("|")}`)
@@ -128,14 +127,16 @@ export async function run(opts: WebOptions) {
     if (!given) throw new Refusal("no inspector", `${item.workload}'s process ${row.pid} has no --inspect-port: it is not running the current build yet (bun run local:k8s:ready --json)`)
     return { pid: row.pid, port: Number(given) }
   })
-  // `--script` names the bundle a file is built into (a piece's dist/src/index.js), whose source map leads back to FILE.
-  const pattern = opts.throw ? /^$/ : opts.script ? new RegExp(opts.script) : new RegExp(`^(?:file://)?/workspace/${escape(path.relative(root, point.file))}$`)
+  const marks = (opts.throw ? [point] : points).map((point) => ({
+    ...point, pattern: opts.throw ? /^$/ : opts.script ? new RegExp(opts.script) : new RegExp(`^(?:file://)?/workspace/${escape(path.relative(root, point.file))}$`),
+  }))
+  const pattern = new RegExp(marks.map((mark) => mark.pattern.source).join("|"))
   const fwd = await forward(at.name, [...new Set(ports.map((row) => row.port))])
   const label = `${item.id} in ${at.name}`
   try {
     void Bun.write(Bun.stderr, `[+${((Date.now() - clock) / 1000).toFixed(1)}s] ${item.id}: ${ports.length} ${item.runtime} process${ports.length === 1 ? "" : "es"} in ${at.name}, attaching\n`)
     const links = await Promise.all(ports.map((row) => attach(item, fwd.local.get(row.port)!, pattern, `${label} (pid ${row.pid})`, item.runtime === "node" ? row.pid : undefined)))
-    return await session({ links, pattern, env: { IDECTL_URL: "", IDECTL_SERVICE: item.id }, label }, { ...opts, plain: item.runtime === "node" }, point, clock)
+    return await sessions({ links, env: { IDECTL_URL: "", IDECTL_SERVICE: item.id }, label }, { ...opts, plain: item.runtime === "node" }, marks, clock)
   } finally {
     fwd.stop()
   }
