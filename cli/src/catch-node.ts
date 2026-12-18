@@ -123,25 +123,28 @@ async function socket(item: Inspected, port: number, scripts: RegExp, label: str
   return open(url.replace(/^ws:\/\/[^/]+/, `ws://127.0.0.1:${port}`), label, scripts)
 }
 
-async function attach(item: Inspected, port: number, scripts: RegExp, label: string, signal?: number) {
-  // Node opens its inspector when told to (and ignores the signal when it is already open); Bun's is always open.
-  // A busy or freshly started worker can take longer than a moment to open it, so the signal is repeated every 5 s.
-  const poke = () => {
-    if (signal === undefined) return
-    const sent = Bun.spawnSync(["sudo", "-n", "kill", "-USR1", String(signal)])
-    if (sent.exitCode !== 0) throw new Refusal("unreachable", `could not signal ${label}: sudo -n kill -USR1 failed; machine/setup gives passwordless sudo`)
+async function listen(pid: number, port: number, label: string, until: number) {
+  const address = port.toString(16).toUpperCase().padStart(4, "0")
+  const rows = new RegExp(`^\\s*\\d+: [0-9A-F]{8}:${address} [0-9A-F:]+ 0A\\b`, "m")
+  let again = 0
+  // Connecting before the inspector listens tears down kubectl's entire port-forward.
+  while (Date.now() < until) {
+    if (rows.test(fs.readFileSync(`/proc/${pid}/net/tcp`, "utf8"))) return
+    if (Date.now() >= again) {
+      const sent = Bun.spawnSync(["sudo", "-n", "kill", "-USR1", String(pid)])
+      if (sent.exitCode !== 0) throw new Refusal("unreachable", `could not signal ${label}: sudo -n kill -USR1 failed; machine/setup gives passwordless sudo`)
+      again = Date.now() + 5000
+    }
+    await Bun.sleep(100)
   }
-  poke()
-  const until = Date.now() + 15_000
-  const again = { at: Date.now() + 5000 }
+  throw new Refusal("unreachable", `${label}: its inspector did not listen within 15 s of SIGUSR1`)
+}
+
+async function attach(item: Inspected, port: number, scripts: RegExp, label: string, until: number) {
   while (true) {
     const next = await socket(item, port, scripts, label).catch((err: unknown) => (err instanceof Error ? err : new Error(String(err))))
     if (!(next instanceof Error)) return next
-    if (Date.now() > until) throw new Refusal("unreachable", `${label}: its inspector did not answer within 15 s${signal === undefined ? "" : " of SIGUSR1"}: ${next.message}`)
-    if (Date.now() > again.at) {
-      poke()
-      again.at = Date.now() + 5000
-    }
+    if (Date.now() > until) throw new Refusal("unreachable", `${label}: its inspector did not answer: ${next.message}`)
     await Bun.sleep(100)
   }
 }
@@ -178,11 +181,15 @@ export async function run(opts: WebOptions) {
     return { ...point, pattern, bundle }
   }))
   const pattern = new RegExp(marks.map((mark) => mark.pattern.source).join("|"))
-  const fwd = await forward(at.name, [...new Set(ports.map((row) => row.port))])
   const label = `${item.id} in ${at.name}`
+  const target = (pid: number) => `${label} (pid ${pid})`
+  void Bun.write(Bun.stderr, `[+${((Date.now() - clock) / 1000).toFixed(1)}s] ${item.id}: ${ports.length} ${item.runtime} process${ports.length === 1 ? "" : "es"} in ${at.name}, attaching\n`)
+  const until = Date.now() + 15_000
+  if (item.runtime === "node") await Promise.all(ports.map(({ pid, port }) => listen(pid, port, target(pid), until)))
+  const fwd = await forward(at.name, [...new Set(ports.map((row) => row.port))])
   try {
-    void Bun.write(Bun.stderr, `[+${((Date.now() - clock) / 1000).toFixed(1)}s] ${item.id}: ${ports.length} ${item.runtime} process${ports.length === 1 ? "" : "es"} in ${at.name}, attaching\n`)
-    const links = await Promise.all(ports.map((row) => attach(item, fwd.local.get(row.port)!, pattern, `${label} (pid ${row.pid})`, item.runtime === "node" ? row.pid : undefined)))
+    const end = item.runtime === "node" ? until : Date.now() + 15_000
+    const links = await Promise.all(ports.map(({ pid, port }) => attach(item, fwd.local.get(port)!, pattern, target(pid), end)))
     return await sessions({ links, env: { IDECTL_URL: "", IDECTL_SERVICE: item.id }, label }, { ...opts, plain: item.runtime === "node" }, marks, clock)
   } finally {
     fwd.stop()
