@@ -107,6 +107,7 @@ async function bridge(file: string, target: string | undefined, scripts: RegExp)
 
 /** Any DevTools-protocol endpoint: Chrome's remote debugging port, or a Node/Bun inspector. */
 async function socket(endpoint: string, target: string | undefined, scripts: RegExp): Promise<Link> {
+  if (endpoint.startsWith("ws://")) return open(endpoint, endpoint, scripts)
   const base = endpoint.replace(/\/$/, "")
   const list = (await fetch(`${base}/json/list`, { signal: AbortSignal.timeout(3000) }).then((res) => res.json(), (err: unknown) => {
     throw new Refusal("unreachable", `${base} did not answer: ${err instanceof Error ? err.message : String(err)}`)
