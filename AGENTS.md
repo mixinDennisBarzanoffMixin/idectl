@@ -40,7 +40,7 @@ A component with a `pubspec.yaml` opens in Android Studio. Every member of a pub
 
 ## Catch
 
-`cli/src/catch.ts` finds a development pod's process (its supervisor state in `/tmp/veritly-dev-NAME/state.json`, its build directory from the Deployment's `/target` hostPath, its PID from `/proc`) and drives `cli/lldb/catch.py` inside the IDE's bundled LLDB: attach, arm breakpoints, continue, read the stopped frame, detach. See docs/debugging.md.
+`cli/src/catch.ts` finds a development pod's process (its supervisor state in `/tmp/veritly-dev-NAME/state.json`, its build directory from the Deployment's `/target` hostPath, its PID from `/proc`) and drives `cli/lldb/catch.py` using system LLDB and its Python bindings. See docs/debugging.md.
 
 ## Use
 
