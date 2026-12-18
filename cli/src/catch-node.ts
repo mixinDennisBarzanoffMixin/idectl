@@ -58,7 +58,7 @@ function running(item: Inspected, uid: string) {
 }
 
 /** `kubectl port-forward` to the pod's loopback ports; it resolves once every local port is known. */
-async function forward(name: string, ports: number[]) {
+export async function forward(name: string, ports: number[]) {
   const proc = Bun.spawn(["kubectl", "-n", ns, "port-forward", `pod/${name}`, ...ports.map((port) => `:${port}`)], { stdin: "ignore", stdout: "pipe", stderr: "pipe" })
   const local = new Map<number, number>()
   const decoder = new TextDecoder()

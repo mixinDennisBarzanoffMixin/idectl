@@ -59,6 +59,14 @@ The page is held only while the values are read and is always let go, including 
 
 The `python` section names the service that starts the AI's sandboxes and where the SDK lives. A sandbox is a gVisor pod with no network and no debugger port, so `catch FILE.py:LINE [--expr E] [--match T] -- COMMAND` leaves an ask under `.veritly/ide/catch` that the runner (started with `"catch": true` by the local chart only, never by production values) passes to the next sandbox run; the sandbox traces only that file (`sys.settrace`, so other files cost nothing), reads the first frame on the line (locals, `--expr`, the stack, secrets redacted) and sends it back in the run's final frame, which the runner writes next to the ask. `--throw --service python` reads the frame an uncaught SDK or model error left. `COMMAND` makes the real python call, for example `bun packages/veritly-browser/mcp/outside.ts PROJECT --code '...'`. A sandbox that dies before it answers reports nothing.
 
+### Catch a Bun started on the host
+
+A Bun process started directly on the machine has no pod to find, so `--cdp` names its inspector. Bun lists no targets (its `/json/list` is empty) and, unless started with a path, picks a random socket path that it prints on stderr: pass that `ws://HOST:PORT/PATH` as `--cdp`, or start the process with `bun --inspect=127.0.0.1:PORT/PATH x.ts` and pass `--cdp http://127.0.0.1:PORT/PATH`. The file is matched by its own path, so `catch /abs/or/relative/x.ts:LINE --cdp ... -- COMMAND` needs no `--script`. The address of a plain `bun --inspect` without its path is refused with that explanation.
+
+### Catch a line of PL/pgSQL
+
+`catch FILE.sql:LINE [--expr VARIABLE]... [--match TEXT] -- COMMAND...` stops the local cluster's Postgres inside a function while COMMAND runs. The file's line must be inside a `CREATE [OR REPLACE] FUNCTION ... AS $$ ... $$` body; it is mapped to the function and to a line of its body, and the function is found in the `veritly` database by name and body text (`not deployed` says when no function has that body: the migration has not run, or a later one replaced it). The local Postgres image carries EDB's pldebugger (`docker/Dockerfile.postgres-debug`, `plugin_debugger` preloaded; local only). pldebugger stops only sessions of the database its listener is in, so for the length of the catch `pldbgapi` is created in the app's database in a schema `pldebugger` and dropped again afterwards. A global breakpoint stops the next session that reaches the line; `catch` prints the arguments and variables (`arg` marks arguments), the stack, each `--expr` (a variable or argument name), then continues the backend and drops the breakpoint. DO blocks and functions the command itself creates have no function to stop in beforehand.
+
 ## Services without a session
 
 Use the CLI to launch services: the IDE's Run button does not apply the environment, file-backed credentials or routing.

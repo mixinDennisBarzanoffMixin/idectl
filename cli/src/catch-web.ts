@@ -105,15 +105,27 @@ async function bridge(file: string, target: string | undefined, scripts: RegExp)
   }
 }
 
-/** Any DevTools-protocol endpoint: Chrome's remote debugging port, or a Node/Bun inspector. */
+/**
+ * Any DevTools-protocol endpoint: Chrome's remote debugging port, or a Node/Bun inspector. A `ws://` URL is the inspector's
+ * socket itself. Bun lists no targets (its `/json/list` is empty), so a Bun inspector is reached by its socket path:
+ * `--cdp ws://127.0.0.1:PORT/PATH` as Bun prints it when it starts, or `--cdp http://127.0.0.1:PORT/PATH` for a process
+ * started with `bun --inspect=127.0.0.1:PORT/PATH` (a plain `bun --inspect` picks a random path and prints it on stderr).
+ */
 async function socket(endpoint: string, target: string | undefined, scripts: RegExp): Promise<Link> {
-  const base = endpoint.replace(/\/$/, "")
-  const list = (await fetch(`${base}/json/list`, { signal: AbortSignal.timeout(3000) }).then((res) => res.json(), (err: unknown) => {
+  const url = new URL(endpoint)
+  if (url.protocol === "ws:" || url.protocol === "wss:") return open(url.href, url.href, scripts)
+  const base = `${url.protocol}//${url.host}`
+  const bun = url.pathname.length > 1
+  if (bun) return open(`ws://${url.host}${url.pathname}`, endpoint, scripts)
+  const list = await fetch(`${base}/json/list`, { signal: AbortSignal.timeout(3000) }).then(async (res) => (await res.text()).trim(), (err: unknown) => {
     throw new Refusal("unreachable", `${base} did not answer: ${err instanceof Error ? err.message : String(err)}`)
-  })) as { type: string; url: string; title: string; webSocketDebuggerUrl?: string }[]
-  const page = list.find((row) => row.webSocketDebuggerUrl && (target ? `${row.url} ${row.title}`.includes(target) : row.type === "page" || row.type === "node"))
-  if (!page?.webSocketDebuggerUrl) throw new Refusal("unreachable", `${base} has no page${target ? ` matching ${target}` : ""} to debug (${list.map((row) => row.url).join(", ") || "none open"})`)
-  return open(page.webSocketDebuggerUrl, page.url, scripts)
+  })
+  const rows = (list ? (JSON.parse(list) as { type: string; url: string; title: string; webSocketDebuggerUrl?: string }[] | null) : null) ?? []
+  const page = rows.find((row) => row.webSocketDebuggerUrl && (target ? `${row.url} ${row.title}`.includes(target) : row.type === "page" || row.type === "node"))
+  if (page?.webSocketDebuggerUrl) return open(page.webSocketDebuggerUrl, page.url, scripts)
+  const version = (await fetch(`${base}/json/version`, { signal: AbortSignal.timeout(3000) }).then((res) => res.json(), () => ({}))) as { Browser?: string }
+  if (version.Browser === "Bun") throw new Refusal("unreachable", `${base} is a Bun inspector, which lists no targets and has a random socket path: pass the ws:// URL Bun printed when it started (--cdp ws://HOST:PORT/PATH), or start it with bun --inspect=HOST:PORT/PATH and pass --cdp ${base}/PATH`)
+  throw new Refusal("unreachable", `${base} has no page${target ? ` matching ${target}` : ""} to debug (${rows.map((row) => row.url).join(", ") || "none open"})`)
 }
 
 /** One inspector WebSocket. Bun's has no listing and sends plain file paths as script URLs; they are made file: URLs here. */
@@ -282,7 +294,7 @@ export async function run(opts: WebOptions) {
   })
   if (!opts.throw && points.length !== 1) throw new Error("a browser catch takes one FILE:LINE")
   const point = points[0] ?? { file: root, line: 0 }
-  const pattern = opts.throw ? /^$/ : opts.script ? new RegExp(opts.script) : new RegExp(`^https?://[^/]+${escape(served(point.file))}(\\?.*)?$`)
+  const pattern = opts.throw ? /^$/ : opts.script ? new RegExp(opts.script) : new RegExp(`^(?:https?://[^/]+${escape(served(point.file))}(\\?.*)?|(?:file://)?${escape(point.file)})$`)
   const file = cfg.frontend?.bridge ? home(cfg.frontend.bridge) : undefined
   const link = await (opts.cdp ? socket(opts.cdp, opts.target, pattern) : file ? bridge(file, opts.target, pattern) : Promise.reject(new Refusal("unreachable", "no page to attach to: pass --cdp http://127.0.0.1:PORT, or set frontend.bridge in idectl.json")))
   const url = cfg.frontend ? (await Bun.file(cfg.env).text()).match(new RegExp(`^${cfg.frontend.url}=(.+)$`, "m"))?.[1]?.replace(/^["']|["']$/g, "") : undefined

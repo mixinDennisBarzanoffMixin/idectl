@@ -54,14 +54,17 @@ if (args[0] === "catch") {
   // A Python file or `--service python` is read in the runner's sandbox, a file or service of a Node or Bun pod through its inspector,
   // other browser and Node code through the running page's own debugger, and a Rust service through its pod's process.
   const script = opts.specs.length > 0 && opts.specs.every((spec) => /\.(?:[cm]?[jt]sx?)(?::\d+)$/.test(spec))
-  const kind = opts.specs.length && opts.specs.every((spec) => /\.py:\d+$/.test(spec)) || opts.service === "python" ? "python"
+  const kind = opts.specs.length && opts.specs.every((spec) => /\.sql:\d+$/.test(spec)) ? "sql"
+    : opts.specs.length && opts.specs.every((spec) => /\.py:\d+$/.test(spec)) || opts.service === "python" ? "python"
     : (opts.throw || script) && (opts.service ? Boolean(cfg.node[opts.service]) : script && (await import("./catch-node")).owners(opts.specs[0].replace(/:\d+$/, "")).length > 0) ? "node"
     : opts.throw ? (opts.service ? "rust" : "web") : script ? "web" : "rust"
   const refused = async (err: unknown) => {
     if (err instanceof (await import("./catch-web")).Refusal) return { ok: false, text: `catch: ${err.kind}: ${err.message}` }
     throw err
   }
-  const done = kind === "python"
+  const done = kind === "sql"
+    ? await import("./catch-sql").then(({ run, report }) => run(opts).then(report, refused))
+    : kind === "python"
     ? await import("./catch-py").then(({ run, report }) => run(opts).then(report, refused))
     : kind === "node"
     ? await import("./catch-node").then(({ run }) => run(opts).then(async (out) => (await import("./catch-web")).report(out), refused))
