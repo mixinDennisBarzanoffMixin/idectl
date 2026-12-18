@@ -270,8 +270,10 @@ function debuggerPids(configs: string[]) {
     try {
       const line = fs.readFileSync(`/proc/${name}/cmdline`, "utf8")
       return configs.some((file) => line.includes(file)) ? [name] : []
-    } catch {
-      return []
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code
+      if (code === "ENOENT" || code === "ESRCH" || code === "EACCES" || code === "EPERM") return []
+      throw error
     }
   })
 }
@@ -325,10 +327,19 @@ export async function run(opts: Options) {
   const id = crypto.randomUUID().slice(0, 8)
   const config = path.join(dir, `${id}.json`)
   const finish = path.join(dir, `${id}.finish`)
+  const settings = [
+    "settings set symbols.enable-lldb-index-cache true",
+    "settings set target.preload-symbols false",
+    `settings set target.source-map /workspace ${root}`,
+    // Keep the CLI's event thread out of Python formatters while catch reads a stop.
+    "settings set frame-format ${function.name}",
+    "settings set thread-format ${thread.id}",
+    "settings set thread-stop-format ${thread.id}",
+  ]
   fs.writeFileSync(config, JSON.stringify({
     owner: process.pid, host: target.pid, pid: inside(target.pid), root, binary: target.built, breakpoints: points, exprs: opts.exprs, match: opts.match, finish, timeout: opts.timeout, grace: 2,
     trace: process_env().IDECTL_TRACE, throw: opts.throw === true, depth: opts.depth, width: 8, size: 160, frames: 8, locals: 30,
-    settings: ["settings set symbols.enable-lldb-index-cache true", "settings set target.preload-symbols false", `settings set target.source-map /workspace ${root}`],
+    settings,
   }), { mode: 0o600 })
   const helper = path.join(import.meta.dir, "..", "lldb")
   // LLDB runs inside the target's PID namespace, with a /proc of that namespace. lldb-server recognises the SIGSTOPs
