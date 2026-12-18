@@ -325,7 +325,7 @@ export async function run(opts: Options) {
   const enter = `nsenter -t ${target.pid} -p unshare -m sh -c 'mount -t proc proc /proc && exec "$@"' lldb "$0" -b -o "$1"`
   const proc = Bun.spawn(["sudo", "-n", "sh", "-c", `timeout ${Math.ceil(opts.timeout + 60)} ${enter}; kill -CONT ${target.pid}`, lldb, `script import sys; sys.path.insert(0, ${JSON.stringify(helper)}); import catch; catch.run(${JSON.stringify(config)})`], { stdin: "ignore", stdout: "pipe", stderr: "pipe" })
   const err = new Response(proc.stderr).text()
-  const state: { hits: Hit[]; command?: ReturnType<typeof spawn>; result?: string; strays?: number; failed?: string; breakpoints: { id: number; locations: number }[]; timing: Record<string, number> } = { hits: [], breakpoints: [], timing: {} }
+  const state: { hits: Hit[]; command?: ReturnType<typeof spawn>; result?: string; strays?: number; failed?: string; stalled?: string; breakpoints: { id: number; locations: number }[]; timing: Record<string, number> } = { hits: [], breakpoints: [], timing: {} }
   const decoder = new TextDecoder()
   const buffer = { text: "" }
   const handle = async (row: Record<string, unknown>) => {
@@ -344,7 +344,20 @@ export async function run(opts: Options) {
       const env = { IDECTL_URL: url || "", IDECTL_HEALTH: item.health || "", IDECTL_SERVICE: item.id }
       const child = opts.trigger ? await opts.trigger(env) : spawn(opts.cmd, env)
       state.command = child
-      void child.exited.then(() => fs.writeFileSync(finish, ""))
+      void child.exited.then(() => {
+        fs.writeFileSync(finish, "")
+        // lldb answers within its grace (2 s) once the command is done; one that does not is wedged in an API call, so cut it loose and say how the target looked.
+        setTimeout(() => {
+          if (state.result || state.failed || !fs.existsSync(config)) return
+          const stat = (() => { try { return fs.readFileSync(`/proc/${target.pid}/status`, "utf8").split("\n").filter((row) => /^(State|TracerPid)/.test(row)).join(" ").replace(/\s+/g, " ") } catch { return "gone" } })()
+          state.stalled = `the debugger did not finish within 14 s of the command ending (target: ${stat})`
+          const pids = fs.readdirSync("/proc").filter((name) => /^\d+$/.test(name) && (() => { try { return fs.readFileSync(`/proc/${name}/cmdline`, "utf8").includes(config) } catch { return false } })())
+          const tracing = tracer(target.pid)
+          if (tracing) pids.push(String(tracing))
+          if (pids.length) Bun.spawnSync(["sudo", "-n", "kill", "-KILL", ...pids])
+          Bun.spawnSync(["sudo", "-n", "kill", "-CONT", String(target.pid)])
+        }, 14_000).unref()
+      })
     }
   }
   try {
@@ -406,6 +419,7 @@ export function report(out: Awaited<ReturnType<typeof run>>) {
     if (!ok) lines.push(`catch: hit ${out.state.hits.length} of ${out.points.length} Rust breakpoints`)
     return { ok, text: lines.join("\n") }
   }
+  if (out.state.stalled) return { ok: false, text: `catch failed: ${out.state.stalled}; command ${status}` }
   if (out.state.result === "exited") return { ok: false, text: `${out.item.id} exited while waiting for ${where}` }
   // --throw arms one name per toolchain generation: only none of them resolving means there is nothing to stop on.
   if (out.panic ? unresolved.length === out.state.breakpoints.length && unresolved.length : unresolved.length)
