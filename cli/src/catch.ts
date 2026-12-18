@@ -216,8 +216,8 @@ export type Options = { throw?: boolean; specs: string[]; exprs: string[]; match
 
 export async function run(opts: Options) {
   if (cfg.adapter.type !== "kubernetes") throw new Error("catch needs the kubernetes environment adapter")
-  const lldb = "/usr/bin/lldb-19"
-  if (!fs.existsSync(lldb)) throw new Refusal("debugger", "LLDB 19 is not installed; run machine/setup packages")
+  const lldb = "/usr/local/bin/veritly-lldb"
+  if (!fs.existsSync(lldb)) throw new Refusal("debugger", "Rust LLDB is not installed; run machine/setup lldb")
   const clock = Date.now()
   const log = (text: string) => process_stderr(`[+${round(Date.now() - clock)}] ${text}`)
   if (opts.throw && !opts.service) throw new Error("catch --throw needs --service NAME: a panic has no file to find the service by")
