@@ -1,6 +1,5 @@
 import fs from "node:fs"
 import path from "node:path"
-import os from "node:os"
 import { root, object, command, parse } from "./core"
 import { cfg, service as find, known } from "./config"
 import { adapter } from "./adapter"
@@ -152,12 +151,6 @@ async function owners(file: string) {
   return found
 }
 
-function lldb() {
-  const found = [...new Bun.Glob(path.join(os.homedir(), ".local/opt/RustRover-*/bin/lldb/linux/x64/bin/lldb")).scanSync("/")].sort().at(-1)
-  if (!found) throw new Refusal("debugger", "RustRover's LLDB is not installed; run machine/setup ides")
-  return found
-}
-
 /** Wait for the pod's supervisor to have the current source built and running, saying why it has not. */
 async function ready(item: Service, bin: string, seconds: number, note: (text: string) => void) {
   const until = Date.now() + seconds * 1000
@@ -223,6 +216,8 @@ export type Options = { throw?: boolean; specs: string[]; exprs: string[]; match
 
 export async function run(opts: Options) {
   if (cfg.adapter.type !== "kubernetes") throw new Error("catch needs the kubernetes environment adapter")
+  const debuggerPath = "/usr/bin/lldb"
+  if (!fs.existsSync(debuggerPath)) throw new Refusal("debugger", "System LLDB is not installed; run machine/setup packages")
   const clock = Date.now()
   const log = (text: string) => process_stderr(`[+${round(Date.now() - clock)}] ${text}`)
   if (opts.throw && !opts.service) throw new Error("catch --throw needs --service NAME: a panic has no file to find the service by")
@@ -269,7 +264,7 @@ export async function run(opts: Options) {
   // from the host, every one of its own stops looks like a new signal, and the first stop it must resume from (a
   // service forking a child) becomes an endless loop of SIGSTOP stops.
   const enter = `nsenter -t ${target.pid} -p unshare -m sh -c 'mount -t proc proc /proc && exec "$@"' lldb "$0" -b -o "$1"`
-  const proc = Bun.spawn(["sudo", "-n", "sh", "-c", `timeout ${Math.ceil(opts.timeout + 60)} ${enter}; kill -CONT ${target.pid}`, lldb(), `script import sys; sys.path.insert(0, ${JSON.stringify(helper)}); import catch; catch.run(${JSON.stringify(config)})`], { stdin: "ignore", stdout: "pipe", stderr: "pipe" })
+  const proc = Bun.spawn(["sudo", "-n", "sh", "-c", `timeout ${Math.ceil(opts.timeout + 60)} ${enter}; kill -CONT ${target.pid}`, debuggerPath, `script import sys; sys.path.insert(0, ${JSON.stringify(helper)}); import catch; catch.run(${JSON.stringify(config)})`], { stdin: "ignore", stdout: "pipe", stderr: "pipe" })
   const err = new Response(proc.stderr).text()
   const state: { hit?: Hit; command?: ReturnType<typeof Bun.spawn>; output: string; result?: string; strays?: number; failed?: string; breakpoints: { id: number; locations: number }[]; timing: Record<string, number> } = { output: "", breakpoints: [], timing: {} }
   const decoder = new TextDecoder()
