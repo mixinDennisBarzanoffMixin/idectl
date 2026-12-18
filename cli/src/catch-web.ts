@@ -144,8 +144,11 @@ export async function open(url: string, label: string, scripts: RegExp): Promise
     if (listeners.length) listeners.forEach((fn) => fn(row))
     else early.push(row)
   }
+  // A process that exits while the catch is finishing closes the socket: answer what is still waiting, or the catch ends silently.
+  ws.onclose = () => pending.forEach((wait) => wait.fail(new Error(`${label}: the inspector closed`)))
   const send = (method: string, params: object = {}) =>
     new Promise<any>((ok, fail) => {
+      if (ws.readyState !== WebSocket.OPEN) return fail(new Error(`${label}: the inspector closed`))
       const id = ++next.id
       pending.set(id, { ok, fail })
       ws.send(JSON.stringify({ id, method, params }))
