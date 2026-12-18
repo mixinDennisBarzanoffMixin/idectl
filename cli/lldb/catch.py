@@ -379,6 +379,7 @@ def run(path):
     resume()
     emit(event="ready", seconds=round(time.time() - started, 2))
     result, finished, strays = "timeout", None, 0
+    remaining = {b.GetID() for b in marks if b.GetNumLocations()}
     while time.time() < limit:
         state = process.GetState()
         if state in (lldb.eStateExited, lldb.eStateCrashed, lldb.eStateDetached):
@@ -428,8 +429,18 @@ def run(path):
                 resume()
                 continue
             emit(event="hit", file=line.GetFileSpec().fullpath, line=line.GetLine(), function=frame.GetDisplayFunctionName() or frame.GetFunctionName(), thread=thread.GetName(), stack=stack, library=library, locals=rows, why=why, more=max(0, len(values) - cfg["locals"]), exprs=exprs)
-            result = "hit"
-            break
+            if cfg.get("throw"):
+                result = "hit"
+                break
+            for index in range(0, thread.GetStopReasonDataCount(), 2):
+                mark = thread.GetStopReasonDataAtIndex(index)
+                if mark in remaining:
+                    target.FindBreakpointByID(mark).SetEnabled(False)
+                    remaining.remove(mark)
+            if not remaining:
+                result = "hit"
+                break
+            resume()
         if os.path.exists(cfg["finish"]):
             finished = finished or time.time()
             if time.time() - finished > cfg["grace"]:

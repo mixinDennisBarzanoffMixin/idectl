@@ -51,33 +51,7 @@ if (args[0] === "catch") {
     else opts.specs.push(word)
   }
   if (!opts.specs.length && !opts.throw) throw new Error("usage: catch FILE:LINE [--expr EXPR]... -- COMMAND...   or   catch --throw [--service NAME | --cdp URL] -- COMMAND...")
-  // A Python file or `--service python` is read in the runner's sandbox, a file or service of a Node or Bun pod through its inspector,
-  // other browser and Node code through the running page's own debugger, and a Rust service through its pod's process.
-  const script = opts.specs.length > 0 && opts.specs.every((spec) => /\.(?:[cm]?[jt]sx?)(?::\d+)$/.test(spec))
-  const kind = opts.specs.length && opts.specs.every((spec) => /\.py:\d+$/.test(spec)) || opts.service === "python" ? "python"
-    : (opts.throw || script) && (opts.service ? Boolean(cfg.node[opts.service]) : script && (await import("./catch-node")).owners(opts.specs[0].replace(/:\d+$/, "")).length > 0) ? "node"
-    : opts.throw ? (opts.service ? "rust" : "web") : script ? "web" : "rust"
-  const refused = async (err: unknown) => {
-    if (err instanceof (await import("./catch-web")).Refusal) return { ok: false, text: `catch: ${err.kind}: ${err.message}` }
-    throw err
-  }
-  const done = kind === "python"
-    ? await import("./catch-py").then(({ run, report }) => run(opts).then(report, refused))
-    : kind === "node"
-    ? await import("./catch-node").then(({ run }) => run(opts).then(async (out) => (await import("./catch-web")).report(out), refused))
-    : kind === "web"
-    ? await import("./catch-web").then(({ run, report, Refusal }) =>
-        run(opts).then(report, (err: unknown) => {
-          if (err instanceof Refusal) return { ok: false, text: `catch: ${err.kind}: ${err.message}` }
-          throw err
-        }),
-      )
-    : await import("./catch").then(({ run, report, Refusal }) =>
-        run(opts).then(report, (err: unknown) => {
-          if (err instanceof Refusal) return { ok: false, text: `catch: ${err.kind === "build" ? "build failed" : err.kind === "compiling" ? "still compiling" : err.kind === "unreachable" ? "service not reachable" : err.kind}: ${err.message}${err.detail ? `\n${err.detail}` : ""}` }
-          throw err
-        }),
-      )
+  const done = await (await import("./catch-dispatch")).dispatch(opts)
   process.stdout.write(`${done.text}\n`)
   process.exit(done.ok ? 0 : 1)
 }

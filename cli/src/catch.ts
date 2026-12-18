@@ -5,6 +5,7 @@ import { root, object, command, parse } from "./core"
 import { cfg, service as find, known } from "./config"
 import { adapter } from "./adapter"
 import type { Service } from "./config"
+import { spawn, type Trigger } from "./catch-trigger"
 
 /**
  * `catch FILE:LINE -- COMMAND`: stop a running service on one line, read it, let it go.
@@ -219,7 +220,7 @@ function tracer(pid: number) {
   return match ? Number(match[1]) : 0
 }
 
-export type Options = { throw?: boolean; specs: string[]; exprs: string[]; match?: string; service?: string; timeout: number; ready: number; depth: number; cmd: string[] }
+export type Options = { throw?: boolean; specs: string[]; exprs: string[]; match?: string; service?: string; timeout: number; ready: number; depth: number; cmd: string[]; trigger?: Trigger }
 
 export async function run(opts: Options) {
   if (cfg.adapter.type !== "kubernetes") throw new Error("catch needs the kubernetes environment adapter")
@@ -271,10 +272,10 @@ export async function run(opts: Options) {
   const enter = `nsenter -t ${target.pid} -p unshare -m sh -c 'mount -t proc proc /proc && exec "$@"' lldb "$0" -b -o "$1"`
   const proc = Bun.spawn(["sudo", "-n", "sh", "-c", `timeout ${Math.ceil(opts.timeout + 60)} ${enter}; kill -CONT ${target.pid}`, lldb(), `script import sys; sys.path.insert(0, ${JSON.stringify(helper)}); import catch; catch.run(${JSON.stringify(config)})`], { stdin: "ignore", stdout: "pipe", stderr: "pipe" })
   const err = new Response(proc.stderr).text()
-  const state: { hit?: Hit; command?: ReturnType<typeof Bun.spawn>; output: string; result?: string; strays?: number; failed?: string; breakpoints: { id: number; locations: number }[]; timing: Record<string, number> } = { output: "", breakpoints: [], timing: {} }
+  const state: { hits: Hit[]; command?: ReturnType<typeof spawn>; result?: string; strays?: number; failed?: string; breakpoints: { id: number; locations: number }[]; timing: Record<string, number> } = { hits: [], breakpoints: [], timing: {} }
   const decoder = new TextDecoder()
   const buffer = { text: "" }
-  const handle = (row: Record<string, unknown>) => {
+  const handle = async (row: Record<string, unknown>) => {
     if (row.event === "attached") { state.timing.attach = Number(row.seconds); log(`attached in ${row.seconds}s`) }
     if (row.event === "breakpoints" && Array.isArray(row.rows)) {
       state.breakpoints = row.rows.filter(object).map((item) => ({ id: Number(item.id), locations: Number(item.locations) }))
@@ -282,39 +283,39 @@ export async function run(opts: Options) {
     }
     if (row.event === "failed") state.failed = String(row.error)
     if (row.event === "exited") state.result = "exited"
-    if (row.event === "hit") { state.hit = row as unknown as Hit; log("stopped on the line") }
+    if (row.event === "hit") { state.hits.push(row as unknown as Hit); log("stopped on the line") }
     if (row.event === "done") { state.result = String(row.result); state.strays = Number(row.strays); log("process released") }
     if (row.event === "ready") {
       state.timing.ready = Date.now() - clock
       log(`breakpoint armed; running: ${opts.cmd.join(" ")}`)
-      const argv = opts.cmd.length === 1 && /\s/.test(opts.cmd[0]) ? ["sh", "-c", opts.cmd[0]] : opts.cmd
-      const child = Bun.spawn(argv, { cwd: root, stdin: "ignore", stdout: "pipe", stderr: "pipe", env: { ...process_env(), IDECTL_URL: url || "", IDECTL_HEALTH: item.health || "", IDECTL_SERVICE: item.id } })
+      const env = { IDECTL_URL: url || "", IDECTL_HEALTH: item.health || "", IDECTL_SERVICE: item.id }
+      const child = opts.trigger ? await opts.trigger(env) : spawn(opts.cmd, env)
       state.command = child
-      const keep = async (stream: ReadableStream<Uint8Array>) => {
-        for await (const part of stream) state.output = (state.output + decoder.decode(part)).slice(-4000)
-      }
-      void keep(child.stdout)
-      void keep(child.stderr)
       void child.exited.then(() => fs.writeFileSync(finish, ""))
     }
   }
-  for await (const part of proc.stdout) {
-    buffer.text += decoder.decode(part)
-    const lines = buffer.text.split("\n")
-    buffer.text = lines.pop() || ""
-    for (const line of lines) {
-      if (!line.startsWith("{")) continue
-      const row: unknown = JSON.parse(line)
-      if (object(row)) handle(row)
+  try {
+    for await (const part of proc.stdout) {
+      buffer.text += decoder.decode(part)
+      const lines = buffer.text.split("\n")
+      buffer.text = lines.pop() || ""
+      for (const line of lines) {
+        if (!line.startsWith("{")) continue
+        const row: unknown = JSON.parse(line)
+        if (object(row)) await handle(row)
+      }
     }
+    const code = await proc.exited
+    const stderr = (await err).trim()
+    const took = await Promise.race([state.command ? state.command.exited : Promise.resolve(undefined), Bun.sleep(15_000).then(() => "running" as const)])
+    if (took === "running") state.command?.kill()
+    return { item, point: points[0] ?? { file: root, line: 0 }, points, state, code, stderr, took, clock, url, panic: opts.throw === true }
+  } finally {
+    fs.writeFileSync(finish, "")
+    await proc.exited
+    fs.rmSync(config, { force: true })
+    fs.rmSync(finish, { force: true })
   }
-  const code = await proc.exited
-  const stderr = (await err).trim()
-  const took = await Promise.race([state.command ? state.command.exited : Promise.resolve(undefined), Bun.sleep(15_000).then(() => "running" as const)])
-  if (took === "running") state.command?.kill()
-  fs.rmSync(config, { force: true })
-  fs.rmSync(finish, { force: true })
-  return { item, point: points[0] ?? { file: root, line: 0 }, points, state, code, stderr, took, clock, url, panic: opts.throw === true }
 }
 
 const process_stderr = (text: string) => void Bun.write(Bun.stderr, `${text}\n`)
@@ -332,29 +333,32 @@ export function report(out: Awaited<ReturnType<typeof run>>) {
     return { ok: false, text: lines.join("\n") }
   }
   const unresolved = out.state.breakpoints.filter((row) => row.locations === 0)
-  if (out.state.hit) {
-    const hit = out.state.hit
-    lines.push(`${out.panic ? "PANIC at" : "HIT"} ${path.relative(root, hit.file)}:${hit.line} in ${hit.function} (thread ${hit.thread}) after ${elapsed}`)
-    lines.push("stack:")
-    hit.stack.forEach((row, index) => lines.push(`  #${index} ${row.replace("/workspace/", "").replace(`${root}/`, "")}`))
-    if (hit.library) lines.push(`  (+ ${hit.library} library frames in the top 40)`)
-    lines.push("locals:")
-    if (hit.why) lines.push(`  (${hit.why})`)
-    hit.locals.forEach((row) => lines.push(`  ${row.name}: ${row.type} = ${row.value}`))
-    if (hit.more) lines.push(`  … ${hit.more} more`)
-    if (hit.exprs.length) {
-      lines.push("expressions:")
-      hit.exprs.forEach((row) => lines.push(`  ${row.expr} = ${row.value}`))
-    }
-    lines.push(`resumed; breakpoint removed; command ${status}`)
-    return { ok: true, text: lines.join("\n") }
+  if (out.state.hits.length) {
+    out.state.hits.forEach((hit) => {
+      lines.push(`${out.panic ? "PANIC at" : "HIT"} ${path.relative(root, hit.file)}:${hit.line} in ${hit.function} (thread ${hit.thread}) after ${elapsed}`)
+      lines.push("stack:")
+      hit.stack.forEach((row, index) => lines.push(`  #${index} ${row.replace("/workspace/", "").replace(`${root}/`, "")}`))
+      if (hit.library) lines.push(`  (+ ${hit.library} library frames in the top 40)`)
+      lines.push("locals:")
+      if (hit.why) lines.push(`  (${hit.why})`)
+      hit.locals.forEach((row) => lines.push(`  ${row.name}: ${row.type} = ${row.value}`))
+      if (hit.more) lines.push(`  … ${hit.more} more`)
+      if (hit.exprs.length) {
+        lines.push("expressions:")
+        hit.exprs.forEach((row) => lines.push(`  ${row.expr} = ${row.value}`))
+      }
+      lines.push(`resumed; breakpoint removed; command ${status}`)
+    })
+    const ok = out.panic || out.state.result === "hit" && !unresolved.length
+    if (!ok) lines.push(`catch: hit ${out.state.hits.length} of ${out.points.length} Rust breakpoints`)
+    return { ok, text: lines.join("\n") }
   }
   if (out.state.result === "exited") return { ok: false, text: `${out.item.id} exited while waiting for ${where}` }
   // --throw arms one name per toolchain generation: only none of them resolving means there is nothing to stop on.
   if (out.panic ? unresolved.length === out.state.breakpoints.length && unresolved.length : unresolved.length)
     return { ok: false, text: `no code at ${where} in the running ${out.item.id} binary: the line is not executable code, or belongs to a crate that binary does not use. Nothing was caught; command ${status}.` }
   if (out.state.result === "never_hit")
-    return { ok: false, text: `never hit: ${out.state.strays ? `the line ran ${out.state.strays} time${out.state.strays === 1 ? "" : "s"} for other requests, none carrying the --match text; ` : ""}the command finished (${status}) and ${where} did not run in ${out.item.id} (the breakpoint was armed on ${out.state.breakpoints.length} location set${out.state.breakpoints.length === 1 ? "" : "s"}; ${out.url ? `${out.url} was reachable` : "no HTTP address to probe"}). Output tail:\n${out.state.output.trim().split("\n").slice(-6).join("\n")}` }
+    return { ok: false, text: `never hit: ${out.state.strays ? `the line ran ${out.state.strays} time${out.state.strays === 1 ? "" : "s"} for other requests, none carrying the --match text; ` : ""}the command finished (${status}) and ${where} did not run in ${out.item.id} (the breakpoint was armed on ${out.state.breakpoints.length} location set${out.state.breakpoints.length === 1 ? "" : "s"}; ${out.url ? `${out.url} was reachable` : "no HTTP address to probe"}). Output tail:\n${(out.state.command?.output.text || "").trim().split("\n").slice(-6).join("\n")}` }
   return { ok: false, text: `timed out after ${elapsed}: ${where} did not run while the command ran (command ${status})` }
 }
 

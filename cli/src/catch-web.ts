@@ -3,6 +3,7 @@ import os from "node:os"
 import path from "node:path"
 import { root } from "./core"
 import { cfg } from "./config"
+import { spawn, type Trigger } from "./catch-trigger"
 import { decode, generated, inline, original, type SourceMap } from "./sourcemap"
 
 /**
@@ -26,7 +27,7 @@ export class Refusal extends Error {
   }
 }
 
-export type WebOptions = { plain?: boolean; service?: string; throw?: boolean; specs: string[]; exprs: string[]; match?: string; cdp?: string; target?: string; script?: string; when?: string; timeout: number; depth: number; cmd: string[] }
+export type WebOptions = { plain?: boolean; service?: string; throw?: boolean; specs: string[]; exprs: string[]; match?: string; cdp?: string; target?: string; script?: string; when?: string; timeout: number; depth: number; cmd: string[]; trigger?: Trigger }
 
 const secret = /(token|password|passwd|credential|cookie|secret|api[-_]?key|session[-_]?id|authorization|bearer)/i
 const credential = /(eyJ[\w-]{10,}\.[\w-]{10,}\.[\w-]*|\bBearer\s+\S{8,}|[A-Za-z0-9+/_=]{40,})/
@@ -280,40 +281,54 @@ export async function run(opts: WebOptions) {
     if (!match) throw new Error(`${spec} is not FILE:LINE`)
     return { file: path.resolve(root, match[1]), line: Number(match[2]) }
   })
-  if (!opts.throw && points.length !== 1) throw new Error("a browser catch takes one FILE:LINE")
-  const point = points[0] ?? { file: root, line: 0 }
-  const pattern = opts.throw ? /^$/ : opts.script ? new RegExp(opts.script) : new RegExp(`^https?://[^/]+${escape(served(point.file))}(\\?.*)?$`)
+  const direct = opts.cdp && /^wss?:\/\//.test(opts.cdp)
+  const plain = direct || Boolean(opts.cdp && opts.script?.includes("file:"))
+  const marks = (opts.throw ? [{ file: root, line: 0 }] : points).map((point) => ({
+    ...point,
+    pattern: opts.throw ? /^$/ : opts.script ? new RegExp(opts.script)
+      : plain ? new RegExp(`^(?:file://)?${escape(point.file)}$`)
+      : new RegExp(`^https?://[^/]+${escape(served(point.file))}(\\?.*)?$`),
+  }))
+  const pattern = new RegExp(marks.map((mark) => mark.pattern.source).join("|"))
   const file = cfg.frontend?.bridge ? home(cfg.frontend.bridge) : undefined
-  const link = await (opts.cdp ? socket(opts.cdp, opts.target, pattern) : file ? bridge(file, opts.target, pattern) : Promise.reject(new Refusal("unreachable", "no page to attach to: pass --cdp http://127.0.0.1:PORT, or set frontend.bridge in idectl.json")))
+  const link = await (opts.cdp
+    ? direct ? open(opts.cdp, "local inspector", pattern) : socket(opts.cdp, opts.target, pattern)
+    : file ? bridge(file, opts.target, pattern)
+    : Promise.reject(new Refusal("unreachable", "no page to attach to: pass --cdp http://127.0.0.1:PORT, or set frontend.bridge in idectl.json")))
   const url = cfg.frontend ? (await Bun.file(cfg.env).text()).match(new RegExp(`^${cfg.frontend.url}=(.+)$`, "m"))?.[1]?.replace(/^["']|["']$/g, "") : undefined
-  return session({ links: [link], pattern, env: { IDECTL_URL: url ?? "", IDECTL_SERVICE: "frontend" }, label: link.label }, opts, point, clock)
+  return sessions({ links: [link], env: { IDECTL_URL: url ?? "", IDECTL_SERVICE: "frontend" }, label: link.label }, { ...opts, plain }, marks, clock)
 }
 
-/**
- * Stop on one line (or the first uncaught exception) in every inspector in `links` while the command runs: the first
- * stop that is ours is read and the process let go at once. A browser has one link; a pool of Node workers has several.
- */
-export async function session(target: { links: Link[]; pattern: RegExp; env: Record<string, string>; label: string }, opts: WebOptions, point: { file: string; line: number }, clock: number) {
+type Target = { links: Link[]; env: Record<string, string>; label: string }
+type Point = { file: string; line: number; pattern: RegExp }
+
+export async function session(target: Target & { pattern: RegExp }, opts: WebOptions, point: { file: string; line: number }, clock: number) {
+  return (await sessions(target, opts, [{ ...point, pattern: target.pattern }], clock))[0]
+}
+
+/** Arm all lines on each inspector before the command starts. Read each line once and immediately resume. */
+export async function sessions(target: Target, opts: WebOptions, points: Point[], clock: number) {
   const log = (text: string) => void Bun.write(Bun.stderr, `[+${round(Date.now() - clock)}] ${text}\n`)
-  const pattern = target.pattern
-  const state = { hit: undefined as Hit | undefined, strays: 0, ids: [] as { link: Link; id: string }[], command: undefined as ReturnType<typeof Bun.spawn> | undefined, output: "", landed: 0, trail: [] as string[] }
+  const marks = points.map((point) => ({
+    point, hit: undefined as Hit | undefined, strays: 0, ids: [] as { link: Link; id: string }[],
+    landed: 0, trail: [] as string[], output: "",
+  }))
   const maps = new Map(target.links.map((link) => [link, mapper(link, new Map(link.early.filter((row) => row.method === "Debugger.scriptParsed").map((row) => [row.params.scriptId as string, row.params])))]))
-  const arm = async (link: Link) => {
+  const arm = async (link: Link, state: typeof marks[number]) => {
     if (opts.throw) {
-      // The first exception nobody catches, or a promise rejection nobody handles: stop where it is thrown.
       await link.send("Debugger.setPauseOnExceptions", { state: "uncaught" })
       return
     }
-    const parsed = link.early.filter((row) => row.method === "Debugger.scriptParsed")
+    const point = state.point
+    const pattern = point.pattern
+    const parsed = link.early.filter((row) => row.method === "Debugger.scriptParsed" && pattern.test(row.params.url))
     if (!parsed.length) throw new Refusal("not loaded", `${path.relative(root, point.file)} is not loaded in ${link.label} (looked for ${opts.script || opts.plain ? pattern.source : served(point.file)}): ${opts.plain ? "the process has not imported it yet" : "open the screen that uses it"}, then catch again`)
-    // The page can hold several copies of a module (hot reloads); the newest is the one that runs.
     const script = parsed[parsed.length - 1].params as { scriptId: string; url: string; sourceMapURL?: string }
     const loaded = await load(link, script)
     if (!loaded && !opts.plain) throw new Refusal("no source map", `${script.url} carries no source map, so ${point.line} cannot be mapped to the code the page runs`)
     const spot = loaded ? generated(loaded.map, Math.max(0, which(loaded.map, loaded.at, point.file)), point.line) : { line: point.line - 1, column: 0, source: point.line }
     if (!spot) throw new Refusal("no code", `no code at ${path.relative(root, point.file)}:${point.line} or after it in the page's ${path.basename(point.file)}`)
     state.landed = spot.source
-    // CDP takes the condition on the call, WebKit's protocol (Bun) in `options`; each ignores the other's.
     const set = (await link.send("Debugger.setBreakpointByUrl", { urlRegex: pattern.source, lineNumber: spot.line, columnNumber: spot.column, ...(opts.when && { condition: opts.when, options: { condition: opts.when } }) })) as { breakpointId: string; locations: unknown[] }
     state.ids.push({ link, id: set.breakpointId })
     if (!set.locations.length) throw new Refusal("no code", `the debugger of ${link.label} found no code at ${path.relative(root, point.file)}:${point.line}`)
@@ -322,63 +337,63 @@ export async function session(target: { links: Link[]; pattern: RegExp; env: Rec
   }
   try {
     log(`attached to ${target.label}`)
-    // A pool's workers may not all have loaded the module: one armed worker is enough, none is a refusal.
-    const armed = await Promise.allSettled(target.links.map(arm))
-    const failed = armed.flatMap((row) => (row.status === "rejected" ? [row.reason as unknown] : []))
-    if (failed.length === armed.length) throw failed[0]
+    const armed = await Promise.allSettled(marks.map(async (mark) => {
+      const workers = await Promise.allSettled(target.links.map((link) => arm(link, mark)))
+      if (workers.every((row) => row.status === "rejected")) throw workers[0].reason
+    }))
+    const failed = armed.find((row) => row.status === "rejected")
+    if (failed) throw failed.reason
     if (opts.throw) log("stopping on the first uncaught exception")
     const done = new Promise<void>((resolve) => {
       target.links.forEach((link) => link.on((event) => {
-        state.trail.push(`[+${round(Date.now() - clock)}] event ${event.method} ${String(JSON.stringify(event.params)).slice(0, 160)}`)
         if (event.method !== "Debugger.paused") return
-        const params = event.params as { callFrames: Frame[]; hitBreakpoints?: string[]; data?: { breakpointId?: string } }
-        const reason = (event.params as { reason?: string }).reason
-        const ours = opts.throw ? /^(exception|promiserejection)$/i.test(String(reason)) : state.ids.some((row) => params.hitBreakpoints?.includes(row.id) || params.data?.breakpointId === row.id)
-        // Read it, then let go at once: a paused page is a frozen app.
-        const reading = ours ? read(link, params, opts, maps.get(link)!).then((row) => (opts.throw ? { ...row, error: String((event.params as { data?: { description?: string } }).data?.description ?? "").split("\n").slice(0, 4).map((row) => row.trim()).join(" | ") } : row)) : Promise.resolve(undefined)
+        marks.forEach((mark) => {
+          mark.trail.push(`[+${round(Date.now() - clock)}] ${event.method}`)
+          if (mark.trail.length > 8) mark.trail.shift()
+        })
+        const params = event.params as { callFrames: Frame[]; hitBreakpoints?: string[]; data?: { breakpointId?: string; description?: string }; reason?: string }
+        const stopped = marks.filter((mark) => !mark.hit && (opts.throw ? /^(exception|promiserejection)$/i.test(String(params.reason)) :
+          mark.ids.some((row) => row.link === link && (params.hitBreakpoints?.includes(row.id) || params.data?.breakpointId === row.id))))
+        const reading = stopped.length ? read(link, params, opts, maps.get(link)!) : Promise.resolve(undefined)
         void reading.then(async (hit) => {
           if (hit && opts.match && !JSON.stringify([hit.locals, hit.exprs]).includes(opts.match)) {
-            state.strays++
-            return await link.send("Debugger.resume")
+            stopped.forEach((mark) => mark.strays++)
+          } else if (hit) {
+            stopped.forEach((mark) => {
+              if (mark.hit) return
+              mark.hit = opts.throw ? { ...hit, error: String(params.data?.description || "").split("\n").slice(0, 4).map((row) => row.trim()).join(" | ") } : hit
+              log("stopped on the line")
+            })
           }
           await link.send("Debugger.resume")
-          if (hit && !state.hit) {
-            state.hit = hit
-            log("stopped on the line")
-            resolve()
-          }
+          if (marks.every((mark) => mark.hit)) resolve()
         }, async (err: unknown) => {
-          log(`could not read the stop: ${err instanceof Error ? err.message : String(err)} (${link.urls.size} scripts known; frame script ${params.callFrames[0].location.scriptId} ${link.urls.get(params.callFrames[0].location.scriptId)})`)
+          log(`could not read the stop: ${err instanceof Error ? err.message : String(err)}`)
           await link.send("Debugger.resume").catch(() => undefined)
-        })
+        }).catch(() => undefined)
       }))
     })
     log(`breakpoint armed; running: ${opts.cmd.join(" ")}`)
-    const argv = opts.cmd.length === 1 && /\s/.test(opts.cmd[0]) ? ["sh", "-c", opts.cmd[0]] : opts.cmd
-    const env = { ...(globalThis.process.env as Record<string, string>), ...target.env }
-    const child = Bun.spawn(argv, { cwd: root, stdin: "ignore", stdout: "pipe", stderr: "pipe", env })
-    state.command = child
-    const decoder = new TextDecoder()
-    const keep = async (stream: ReadableStream<Uint8Array>) => {
-      for await (const part of stream) state.output = (state.output + decoder.decode(part)).slice(-4000)
-    }
-    void keep(child.stdout)
-    void keep(child.stderr)
-    const finished = child.exited.then((code) => code)
-    // The line may run after the command returns (an event, a timer): wait 5 s for it, within --timeout.
-    const outcome = await Promise.race([done.then(() => "hit" as const), finished.then(async () => (await Promise.race([done.then(() => "hit" as const), Bun.sleep(5000).then(() => "never" as const)]))), Bun.sleep(opts.timeout * 1000).then(() => "timeout" as const)])
-    const took = await Promise.race([child.exited, Bun.sleep(outcome === "hit" ? 5_000 : 0).then(() => "running" as const)])
+    const child = opts.trigger ? await opts.trigger(target.env) : spawn(opts.cmd, target.env)
+    const all = await Promise.race([
+      done.then(() => "hit" as const),
+      child.exited.then(() => Promise.race([done.then(() => "hit" as const), Bun.sleep(5000).then(() => "never" as const)])),
+      Bun.sleep(opts.timeout * 1000).then(() => "timeout" as const),
+    ])
+    const took = await Promise.race([child.exited, Bun.sleep(all === "hit" ? 5_000 : 0).then(() => "running" as const)])
     if (took === "running") child.kill()
-    return { point, state, outcome, took, clock, link: target.label }
+    return marks.map((state) => ({
+      point: state.point, state: { ...state, output: child.output.text },
+      outcome: state.hit ? "hit" as const : all, took, clock, link: target.label,
+    }))
   } finally {
-    await Promise.all(state.ids.map((row) => row.link.send("Debugger.removeBreakpoint", { breakpointId: row.id }).catch(() => undefined)))
-    // Switching the debugger off also resumes a page that is somehow still stopped.
+    await Promise.all(marks.flatMap((mark) => mark.ids.map((row) => row.link.send("Debugger.removeBreakpoint", { breakpointId: row.id }).catch(() => undefined))))
     await Promise.all(target.links.map((link) => link.send("Debugger.disable").catch(() => undefined)))
     target.links.forEach((link) => link.close())
   }
 }
 
-export function report(out: Awaited<ReturnType<typeof run>>) {
+export function report(out: Awaited<ReturnType<typeof sessions>>[number]) {
   const where = out.point.line === 0 ? "an uncaught exception" : `${path.relative(root, out.point.file)}:${out.point.line}`
   const elapsed = round(Date.now() - out.clock)
   const status = out.took === "running" ? "still running (stopped by catch)" : `exit ${String(out.took)}`
