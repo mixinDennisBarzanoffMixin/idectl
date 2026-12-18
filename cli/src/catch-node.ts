@@ -1,9 +1,11 @@
 import fs from "node:fs"
 import path from "node:path"
+import { fileURLToPath, pathToFileURL } from "node:url"
 import { root, object, command, parse } from "./core"
 import { cfg } from "./config"
 import type { Inspected } from "./config"
 import { open, sessions, Refusal, type WebOptions } from "./catch-web"
+import { inline } from "./sourcemap"
 
 /**
  * `catch FILE.ts:LINE -- COMMAND` for a Node or Bun service in a development pod (the Python runner, the MCP server, the
@@ -29,6 +31,39 @@ function find(file: string, service?: string) {
   const near = owners(file)
   if (near.length > 1) throw new Refusal("service", `${path.relative(root, file)} runs in ${near.map((item) => item.id).join(" and ")}; pass --service NAME`)
   return near[0]
+}
+
+// A worker can load its piece only after a job starts. Arm the breakpoint using the
+// source map from the checkout-mounted bundle before asking the worker to run the job.
+async function bundles(paths: string[]) {
+  const contents = await Promise.all(paths.map(async (name) => {
+    const at = pathToFileURL(path.resolve(root, name))
+    const js = Bun.file(at)
+    if (!(await js.exists())) return
+    const map = inline(await js.text())
+    return map && { at, map, name }
+  }))
+  return contents.filter((row) => row !== undefined)
+}
+
+async function bundled(contents: Awaited<ReturnType<typeof bundles>>, file: string, script?: string) {
+  const text = await Bun.file(file).text()
+  const bundles = contents.flatMap((bundle) => {
+    const source = bundle.map.sources.findIndex((source) => {
+      const url = new URL(source, bundle.at)
+      return url.protocol === "file:" && fileURLToPath(url) === file
+    })
+    if (source < 0) return []
+    if (bundle.map.sourcesContent?.[source] !== text) {
+      throw new Refusal("stale bundle", `${bundle.name} was built from different source; wait for its development build`)
+    }
+    return [bundle]
+  })
+  const pattern = script && new RegExp(script)
+  const matches = bundles.length > 1 && pattern ? bundles.filter((bundle) => pattern.test(`/workspace/${bundle.name}`)) : bundles
+  if (matches.length > 1) throw new Refusal("source map", `${path.relative(root, file)} runs in several bundles; select one with --script URL_REGEX`)
+  if (!matches.length) throw new Refusal("source map", `no built bundle maps ${path.relative(root, file)}; check the local piece build`)
+  return matches[0]
 }
 
 async function pod(item: Inspected) {
@@ -135,8 +170,12 @@ export async function run(opts: WebOptions) {
     if (!given) throw new Refusal("no inspector", `${item.workload}'s process ${row.pid} has no --inspect-port: it is not running the current build yet (bun run local:k8s:ready --json)`)
     return { pid: row.pid, port: Number(given) }
   })
-  const marks = (opts.throw ? [point] : points).map((point) => ({
-    ...point, pattern: opts.throw ? /^$/ : opts.script ? new RegExp(opts.script) : new RegExp(`^(?:file://)?/workspace/${escape(path.relative(root, point.file))}$`),
+  const contents = !opts.throw && item.bundles?.length ? await bundles(item.bundles) : undefined
+  const marks = await Promise.all((opts.throw ? [point] : points).map(async (point) => {
+    const bundle = contents ? await bundled(contents, point.file, opts.script) : undefined
+    const pattern = opts.throw ? /^$/ : !bundle && opts.script ? new RegExp(opts.script)
+      : new RegExp(`^(?:file://)?/workspace/${escape(bundle?.name ?? path.relative(root, point.file))}$`)
+    return { ...point, pattern, bundle }
   }))
   const pattern = new RegExp(marks.map((mark) => mark.pattern.source).join("|"))
   const fwd = await forward(at.name, [...new Set(ports.map((row) => row.port))])

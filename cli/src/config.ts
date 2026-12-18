@@ -32,7 +32,7 @@ export type Attach = { project: string; configuration: string; port: string; fil
  * `--inspect=127.0.0.1:PORT/dbg`; `node` ones are started with `--inspect-port=127.0.0.1:PORT` and opened with SIGUSR1,
  * and every process whose command line contains `match` is one of them (a pool has several workers).
  */
-export type Inspected = { id: string; workload: string; container: string; runtime: "bun" | "node"; match: string; port?: number; paths: string[] }
+export type Inspected = { id: string; workload: string; container: string; runtime: "bun" | "node"; match: string; port?: number; paths: string[]; bundles?: string[] }
 /** The Python the runner starts in disposable sandboxes: `catch` asks the runner service to read one line of it. */
 export type Python = { service: string; root: string; sandbox: string; remap: Record<string, string> }
 export type Adapter = Kubernetes | { type: "none" }
@@ -200,7 +200,9 @@ export function load(dir: string): Config {
       if (runtime !== "bun" && runtime !== "node") throw new Error(`${file}: node.${id}.runtime must be bun or node`)
       if (runtime === "bun" && typeof item.port !== "number") throw new Error(`${file}: node.${id}.port is the inspector port of a bun service`)
       if (!Array.isArray(item.paths) || !item.paths.length || !item.paths.every((row) => typeof row === "string" && row)) throw new Error(`${file}: node.${id}.paths must list the source paths the process runs`)
-      return [id, { id, workload: text(item.workload, `node.${id}.workload`), container: text(item.container, `node.${id}.container`), runtime, match: text(item.match, `node.${id}.match`), port: typeof item.port === "number" ? item.port : undefined, paths: item.paths.filter((row): row is string => typeof row === "string") }]
+      const bundles = item.bundles
+      if (bundles !== undefined && (!Array.isArray(bundles) || !bundles.every((row) => typeof row === "string" && row && !path.isAbsolute(row) && !row.split("/").includes("..")))) throw new Error(`${file}: node.${id}.bundles must list bundle paths relative to the checkout`)
+      return [id, { id, workload: text(item.workload, `node.${id}.workload`), container: text(item.container, `node.${id}.container`), runtime, match: text(item.match, `node.${id}.match`), port: typeof item.port === "number" ? item.port : undefined, paths: item.paths.filter((row): row is string => typeof row === "string"), bundles: bundles as string[] | undefined }]
     })),
     python: python ? {
       service: text(python.service, "python.service"),
