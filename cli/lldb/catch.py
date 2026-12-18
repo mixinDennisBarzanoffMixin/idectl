@@ -346,7 +346,11 @@ def run(path):
     target = dbg.CreateTarget(cfg["binary"])
     if not target.IsValid():
         return emit(event="failed", error="cannot read %s" % cfg["binary"])
+    # Breakpoints are set on the binary before attaching: reading its symbols takes seconds, and the service must keep running meanwhile.
+    # --throw: every Rust panic passes through these, wherever it starts.
+    marks = [target.BreakpointCreateByName(name) for name in ("rust_panic_with_hook", "rust_panic")] if cfg.get("throw") else [target.BreakpointCreateByLocation(spec["file"], spec["line"]) for spec in cfg["breakpoints"]]
     error = lldb.SBError()
+    held = time.time()
     process = target.AttachToProcessWithID(dbg.GetListener(), cfg["pid"], error)
     if error.Fail():
         return emit(event="failed", error="attach: %s" % error.GetCString())
@@ -356,8 +360,6 @@ def run(path):
             open(cfg["trace"], "a").write("%s -> ok=%s %s%s\n" % (text[:90], res.Succeeded(), res.GetOutput() or "", res.GetError() or ""))
     bound()
     emit(event="attached", seconds=round(time.time() - started, 2), threads=process.GetNumThreads())
-    # --throw: every Rust panic passes through these, wherever it starts.
-    marks = [target.BreakpointCreateByName(name) for name in ("rust_panic_with_hook", "rust_panic")] if cfg.get("throw") else [target.BreakpointCreateByLocation(spec["file"], spec["line"]) for spec in cfg["breakpoints"]]
     emit(event="breakpoints", rows=[{"id": b.GetID(), "locations": b.GetNumLocations()} for b in marks])
     # Signals the service handles itself (timers, child exits) must not stop it under the debugger.
     signals = process.GetUnixSignals()
@@ -378,7 +380,7 @@ def run(path):
 
     dbg.SetAsync(True)
     resume()
-    emit(event="ready", seconds=round(time.time() - started, 2))
+    emit(event="ready", seconds=round(time.time() - started, 2), held=round(time.time() - held, 2))
     result, finished, strays = "timeout", None, 0
     remaining = {b.GetID() for b in marks if b.GetNumLocations()}
     forks = {lldb.eStopReasonFork: "fork", lldb.eStopReasonVFork: "vfork",
