@@ -361,7 +361,9 @@ export async function run(opts: Options) {
     }
     if (row.event === "failed") state.failed = String(row.error)
     if (row.event === "exited") state.result = "exited"
+    if (row.event === "fork") log(`letting LLDB handle ${row.reason} on thread ${row.tid}`)
     if (row.event === "hit") { state.hits.push(row as unknown as Hit); log("stopped on the line") }
+    if (row.event === "detaching") log(`detaching from ${row.state} target`)
     if (row.event === "done") { state.result = String(row.result); state.strays = Number(row.strays); log("process released") }
     if (row.event === "ready") {
       state.timing.ready = Date.now() - clock
@@ -417,7 +419,8 @@ export function report(out: Awaited<ReturnType<typeof run>>) {
   const elapsed = round(Date.now() - out.clock)
   const status = out.took === "running" ? "still running (stopped by catch)" : `exit ${String(out.took)}`
   const lines: string[] = []
-  if (out.state.failed || !out.state.timing.ready) {
+  if (out.state.failed && out.state.timing.ready) return { ok: false, text: `catch failed: ${out.state.failed}; command ${status}` }
+  if (!out.state.timing.ready) {
     const why = out.state.failed || out.stderr.split("\n").filter(Boolean).slice(-3).join(" ")
     lines.push(`catch failed: the debugger could not attach to ${out.item.id}: ${why || `lldb exited ${out.code}`}`)
     if (/sudo/.test(out.stderr)) lines.push("The pod's process belongs to another user; attaching needs passwordless sudo (machine/setup).")
