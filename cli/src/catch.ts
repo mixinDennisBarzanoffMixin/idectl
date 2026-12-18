@@ -219,6 +219,56 @@ function tracer(pid: number) {
   return match ? Number(match[1]) : 0
 }
 
+/** True while a process with this pid exists. */
+function alive(pid: number) {
+  try {
+    process.kill(pid, 0)
+    return true
+  } catch (err) {
+    return (err as NodeJS.ErrnoException).code === "EPERM"
+  }
+}
+
+/**
+ * A `catch` that was killed (SIGKILL, a closed terminal) cannot clean up: its LLDB keeps the service attached until its own
+ * timeout, and every later catch says "busy". Each catch writes its owner and target into a config file; a config whose owner
+ * is gone and whose target is this one is a dead session, so its whole process tree is stopped and the target resumed.
+ * Whatever else traces the target (a person's IDE) is left alone and reported as busy.
+ */
+function reap(target: number, tracing: number) {
+  const dir = path.join(cfg.state, "catch")
+  const dead = (fs.existsSync(dir) ? fs.readdirSync(dir) : [])
+    .filter((name) => name.endsWith(".json"))
+    .flatMap((name) => {
+      const file = path.join(dir, name)
+      const row = (() => {
+        try {
+          return JSON.parse(fs.readFileSync(file, "utf8")) as { owner?: number; host?: number }
+        } catch {
+          return undefined
+        }
+      })()
+      return row && row.host === target && typeof row.owner === "number" && !alive(row.owner) ? [file] : []
+    })
+  if (!dead.length) return false
+  const pids = fs.readdirSync("/proc").flatMap((name) => {
+    if (!/^\d+$/.test(name)) return []
+    try {
+      const line = fs.readFileSync(`/proc/${name}/cmdline`, "utf8")
+      return dead.some((file) => line.includes(file)) ? [name] : []
+    } catch {
+      return []
+    }
+  })
+  Bun.spawnSync(["sudo", "-n", "kill", "-KILL", String(tracing), ...pids])
+  Bun.spawnSync(["sudo", "-n", "kill", "-CONT", String(target)])
+  dead.forEach((file) => {
+    fs.rmSync(file, { force: true })
+    fs.rmSync(file.replace(/\.json$/, ".finish"), { force: true })
+  })
+  return true
+}
+
 export type Options = { throw?: boolean; specs: string[]; exprs: string[]; match?: string; service?: string; timeout: number; ready: number; depth: number; cmd: string[] }
 
 export async function run(opts: Options) {
@@ -249,7 +299,15 @@ export async function run(opts: Options) {
   log(`${item.id}: waiting for ${item.workload} to run the current source`)
   const target = await ready(item, bin, opts.ready, log)
   const url = await reach(item)
-  const other = tracer(target.pid)
+  const other = await (async () => {
+    const first = tracer(target.pid)
+    if (!first || !reap(target.pid, first)) return first
+    log(`${item.id}: stopped the debugger a killed catch left attached (pid ${first})`)
+    // The kernel releases the target when its tracer is gone; give it a moment.
+    const until = Date.now() + 3000
+    while (tracer(target.pid) && Date.now() < until) await Bun.sleep(100)
+    return tracer(target.pid)
+  })()
   if (other) throw new Refusal("busy", `${item.id} (pid ${target.pid}) is already being debugged by pid ${other}; finish or stop that session first`)
   log(`${item.id}: pid ${target.pid}, attaching`)
 
@@ -259,7 +317,7 @@ export async function run(opts: Options) {
   const config = path.join(dir, `${id}.json`)
   const finish = path.join(dir, `${id}.finish`)
   fs.writeFileSync(config, JSON.stringify({
-    pid: inside(target.pid), root, binary: target.built, breakpoints: points, exprs: opts.exprs, match: opts.match, finish, timeout: opts.timeout, grace: 2,
+    owner: process.pid, host: target.pid, pid: inside(target.pid), root, binary: target.built, breakpoints: points, exprs: opts.exprs, match: opts.match, finish, timeout: opts.timeout, grace: 2,
     trace: process_env().IDECTL_TRACE, throw: opts.throw === true, depth: opts.depth, width: 8, size: 160, frames: 8, locals: 30,
     settings: ["settings set symbols.enable-lldb-index-cache true", "settings set target.preload-symbols false", `settings set target.source-map /workspace ${root}`],
   }), { mode: 0o600 })
