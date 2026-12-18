@@ -16,8 +16,8 @@ export async function shell(opts: { specs: string[]; exprs: string[]; match?: st
     return { file, line }
   })
   // Read variable names only. Evaluating Bash expressions could change the debugged script.
-  const exprs = opts.exprs.map((expr) => expr.replace(/^\$/, ""))
-  if (exprs.some((name) => !/^(?:[\w]+|\?)$/.test(name) || name.startsWith("__idectl_"))) throw new Error("shell --expr expects a variable name, positional parameter or $?")
+  const exprs = opts.exprs.map((expr) => expr.replace(/^\$/, "")).filter((name) => /^(?:[A-Za-z_]\w*|\d+|\?)$/.test(name) && !name.startsWith("__idectl_"))
+  if (!opts.trigger && exprs.length !== opts.exprs.length) throw new Error("shell --expr expects a variable name, positional parameter or $?")
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "idectl-shell-"))
   try {
     const env = path.join(dir, "env")

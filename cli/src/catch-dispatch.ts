@@ -20,16 +20,17 @@ export async function dispatch(opts: Options) {
   for (const spec of points) {
     const point = opts.throw ? "" : /^(.+):([1-9]\d*)$/.exec(spec)?.[1]
     if (point === undefined) throw new Error(`${spec} is not FILE:LINE`)
-    let service = opts.service
+    const explicit = opts.service
     const script = /\.[cm]?[jt]sx?$/.test(point)
     const shell = point.endsWith(".sh") || (!path.extname(point) && point &&
       /^#![^\n]*[ /](?:ba)?sh(?:\s|$)/.test(fs.readFileSync(path.resolve(root, point), "utf8").slice(0, 256)))
     const node = script && !opts.cdp && (await import("./catch-node")).owners(point)
     const kind = shell ? "shell"
-      : point.endsWith(".py") || opts.throw && service === "python" ? "python"
-      : (script || opts.throw) && (service && cfg.node[service] || node && node.length) ? "node"
-      : script || opts.throw && !service ? "web" : "rust"
-    if (kind === "node" && !service && node && node.length === 1) service = node[0].id
+      : point.endsWith(".py") || opts.throw && explicit === "python" ? "python"
+      : (script || opts.throw) && !opts.cdp && (explicit && cfg.node[explicit] || node && node.length) ? "node"
+      : script || opts.throw && (!explicit || opts.cdp) ? "web" : "rust"
+    const service = kind === "node" ? explicit && cfg.node[explicit] ? explicit : node && node.length === 1 ? node[0].id : undefined
+      : kind === "rust" && !(explicit && cfg.node[explicit]) && explicit !== "python" ? explicit : undefined
     const key = kind === "python" ? spec : kind === "node" ? `node:${service || spec}` : kind
     const group = groups.get(key)
     if (group) group.specs.push(spec)
