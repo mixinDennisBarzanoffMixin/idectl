@@ -208,8 +208,17 @@ function inside(pid: number) {
   return Number(match[1].trim().split(/\s+/).at(-1))
 }
 
+function status(pid: number) {
+  try {
+    return fs.readFileSync(`/proc/${pid}/status`, "utf8")
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return ""
+    throw error
+  }
+}
+
 function tracer(pid: number) {
-  const match = /^TracerPid:\s+(\d+)/m.exec(fs.readFileSync(`/proc/${pid}/status`, "utf8"))
+  const match = /^TracerPid:\s+(\d+)/m.exec(status(pid))
   return match ? Number(match[1]) : 0
 }
 
@@ -245,15 +254,7 @@ function reap(target: number, tracing: number) {
       return row && row.host === target && typeof row.owner === "number" && !alive(row.owner) ? [file] : []
     })
   if (!dead.length) return false
-  const pids = fs.readdirSync("/proc").flatMap((name) => {
-    if (!/^\d+$/.test(name)) return []
-    try {
-      const line = fs.readFileSync(`/proc/${name}/cmdline`, "utf8")
-      return dead.some((file) => line.includes(file)) ? [name] : []
-    } catch {
-      return []
-    }
-  })
+  const pids = debuggerPids(dead)
   Bun.spawnSync(["sudo", "-n", "kill", "-KILL", String(tracing), ...pids])
   Bun.spawnSync(["sudo", "-n", "kill", "-CONT", String(target)])
   dead.forEach((file) => {
@@ -261,6 +262,20 @@ function reap(target: number, tracing: number) {
     fs.rmSync(file.replace(/\.json$/, ".finish"), { force: true })
   })
   return true
+}
+
+function debuggerPids(configs: string[]) {
+  return fs.readdirSync("/proc").flatMap((name) => {
+    if (!/^\d+$/.test(name)) return []
+    try {
+      const line = fs.readFileSync(`/proc/${name}/cmdline`, "utf8")
+      return configs.some((file) => line.includes(file)) ? [name] : []
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code
+      if (code === "ENOENT" || code === "ESRCH" || code === "EACCES" || code === "EPERM") return []
+      throw error
+    }
+  })
 }
 
 export type Options = { throw?: boolean; specs: string[]; exprs: string[]; match?: string; service?: string; timeout: number; ready: number; depth: number; cmd: string[]; trigger?: Trigger }
@@ -312,10 +327,19 @@ export async function run(opts: Options) {
   const id = crypto.randomUUID().slice(0, 8)
   const config = path.join(dir, `${id}.json`)
   const finish = path.join(dir, `${id}.finish`)
+  const settings = [
+    "settings set symbols.enable-lldb-index-cache true",
+    "settings set target.preload-symbols false",
+    `settings set target.source-map /workspace ${root}`,
+    // Keep the CLI's event thread out of Python formatters while catch reads a stop.
+    "settings set frame-format ${function.name}",
+    "settings set thread-format ${thread.id}",
+    "settings set thread-stop-format ${thread.id}",
+  ]
   fs.writeFileSync(config, JSON.stringify({
     owner: process.pid, host: target.pid, pid: inside(target.pid), root, binary: target.built, breakpoints: points, exprs: opts.exprs, match: opts.match, finish, timeout: opts.timeout, grace: 2,
     trace: process_env().IDECTL_TRACE, throw: opts.throw === true, depth: opts.depth, width: 8, size: 160, frames: 8, locals: 30,
-    settings: ["settings set symbols.enable-lldb-index-cache true", "settings set target.preload-symbols false", `settings set target.source-map /workspace ${root}`],
+    settings,
   }), { mode: 0o600 })
   const helper = path.join(import.meta.dir, "..", "lldb")
   // LLDB runs inside the target's PID namespace, with a /proc of that namespace. lldb-server recognises the SIGSTOPs
@@ -326,6 +350,7 @@ export async function run(opts: Options) {
   const proc = Bun.spawn(["sudo", "-n", "sh", "-c", `timeout ${Math.ceil(opts.timeout + 60)} ${enter}; kill -CONT ${target.pid}`, lldb, `script import sys; sys.path.insert(0, ${JSON.stringify(helper)}); import catch; catch.run(${JSON.stringify(config)})`], { stdin: "ignore", stdout: "pipe", stderr: "pipe" })
   const err = new Response(proc.stderr).text()
   const state: { hits: Hit[]; command?: ReturnType<typeof spawn>; result?: string; strays?: number; failed?: string; stalled?: string; breakpoints: { id: number; locations: number }[]; timing: Record<string, number> } = { hits: [], breakpoints: [], timing: {} }
+  let watchdog: ReturnType<typeof setTimeout> | undefined
   const decoder = new TextDecoder()
   const buffer = { text: "" }
   const handle = async (row: Record<string, unknown>) => {
@@ -346,16 +371,15 @@ export async function run(opts: Options) {
       state.command = child
       void child.exited.then(() => {
         fs.writeFileSync(finish, "")
-        // lldb answers within its grace (2 s) once the command is done; one that does not is wedged in an API call, so cut it loose and say how the target looked.
-        setTimeout(() => {
+        watchdog = setTimeout(() => {
           if (state.result || state.failed || !fs.existsSync(config)) return
-          const stat = (() => { try { return fs.readFileSync(`/proc/${target.pid}/status`, "utf8").split("\n").filter((row) => /^(State|TracerPid)/.test(row)).join(" ").replace(/\s+/g, " ") } catch { return "gone" } })()
+          const stat = status(target.pid).split("\n").filter((row) => /^(State|TracerPid):/.test(row)).join(" ").replace(/\s+/g, " ")
           state.stalled = `the debugger did not finish within 14 s of the command ending (target: ${stat})`
-          const pids = fs.readdirSync("/proc").filter((name) => /^\d+$/.test(name) && (() => { try { return fs.readFileSync(`/proc/${name}/cmdline`, "utf8").includes(config) } catch { return false } })())
+          const pids = debuggerPids([config])
           const tracing = tracer(target.pid)
-          if (tracing) pids.push(String(tracing))
+          if (tracing > 0) pids.push(String(tracing))
           if (pids.length) Bun.spawnSync(["sudo", "-n", "kill", "-KILL", ...pids])
-          Bun.spawnSync(["sudo", "-n", "kill", "-CONT", String(target.pid)])
+          if (tracing > 0) Bun.spawnSync(["sudo", "-n", "kill", "-CONT", String(target.pid)])
         }, 14_000).unref()
       })
     }
@@ -379,6 +403,7 @@ export async function run(opts: Options) {
   } finally {
     fs.writeFileSync(finish, "")
     await proc.exited
+    clearTimeout(watchdog)
     fs.rmSync(config, { force: true })
     fs.rmSync(finish, { force: true })
   }
@@ -398,6 +423,7 @@ export function report(out: Awaited<ReturnType<typeof run>>) {
     if (/sudo/.test(out.stderr)) lines.push("The pod's process belongs to another user; attaching needs passwordless sudo (machine/setup).")
     return { ok: false, text: lines.join("\n") }
   }
+  if (out.state.stalled) return { ok: false, text: `catch failed: ${out.state.stalled}; command ${status}` }
   const unresolved = out.state.breakpoints.filter((row) => row.locations === 0)
   if (out.state.hits.length) {
     out.state.hits.forEach((hit) => {
@@ -419,7 +445,6 @@ export function report(out: Awaited<ReturnType<typeof run>>) {
     if (!ok) lines.push(`catch: hit ${out.state.hits.length} of ${out.points.length} Rust breakpoints`)
     return { ok, text: lines.join("\n") }
   }
-  if (out.state.stalled) return { ok: false, text: `catch failed: ${out.state.stalled}; command ${status}` }
   if (out.state.result === "exited") return { ok: false, text: `${out.item.id} exited while waiting for ${where}` }
   // --throw arms one name per toolchain generation: only none of them resolving means there is nothing to stop on.
   if (out.panic ? unresolved.length === out.state.breakpoints.length && unresolved.length : unresolved.length)
