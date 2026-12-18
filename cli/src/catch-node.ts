@@ -90,15 +90,23 @@ async function socket(item: Inspected, port: number, scripts: RegExp, label: str
 
 async function attach(item: Inspected, port: number, scripts: RegExp, label: string, signal?: number) {
   // Node opens its inspector when told to (and ignores the signal when it is already open); Bun's is always open.
-  if (signal !== undefined) {
+  // A busy or freshly started worker can take longer than a moment to open it, so the signal is repeated every 5 s.
+  const poke = () => {
+    if (signal === undefined) return
     const sent = Bun.spawnSync(["sudo", "-n", "kill", "-USR1", String(signal)])
     if (sent.exitCode !== 0) throw new Refusal("unreachable", `could not signal ${label}: sudo -n kill -USR1 failed; machine/setup gives passwordless sudo`)
   }
-  const until = Date.now() + 5000
+  poke()
+  const until = Date.now() + 15_000
+  const again = { at: Date.now() + 5000 }
   while (true) {
     const next = await socket(item, port, scripts, label).catch((err: unknown) => (err instanceof Error ? err : new Error(String(err))))
     if (!(next instanceof Error)) return next
-    if (Date.now() > until) throw new Refusal("unreachable", `${label}: its inspector did not answer within 5 s${signal === undefined ? "" : " of SIGUSR1"}: ${next.message}`)
+    if (Date.now() > until) throw new Refusal("unreachable", `${label}: its inspector did not answer within 15 s${signal === undefined ? "" : " of SIGUSR1"}: ${next.message}`)
+    if (Date.now() > again.at) {
+      poke()
+      again.at = Date.now() + 5000
+    }
     await Bun.sleep(100)
   }
 }
