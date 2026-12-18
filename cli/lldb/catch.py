@@ -11,6 +11,7 @@ import json
 import sys
 import os
 import re
+import signal
 import time
 
 import lldb
@@ -362,7 +363,7 @@ def run(path):
     signals = process.GetUnixSignals()
     for i in range(signals.GetNumSignals()):
         number = signals.GetSignalAtIndex(i)
-        if number != 5:
+        if number != signal.SIGTRAP:
             signals.SetShouldStop(number, False)
             signals.SetShouldNotify(number, False)
     reader = Reader(cfg["depth"], cfg["width"], cfg["size"])
@@ -380,15 +381,38 @@ def run(path):
     emit(event="ready", seconds=round(time.time() - started, 2))
     result, finished, strays = "timeout", None, 0
     remaining = {b.GetID() for b in marks if b.GetNumLocations()}
+    forks = {lldb.eStopReasonFork: "fork", lldb.eStopReasonVFork: "vfork",
+             lldb.eStopReasonVForkDone: "vfork done"}
+    last_fork = None
     while time.time() < limit:
         state = process.GetState()
         if state in (lldb.eStateExited, lldb.eStateCrashed, lldb.eStateDetached):
             result = "exited"
             break
+        if os.path.exists(cfg["finish"]):
+            finished = finished or time.time()
+            if time.time() - finished > cfg["grace"]:
+                result = "never_hit"
+                break
         if state == lldb.eStateStopped:
-            thread = next((process.GetThreadAtIndex(i) for i in range(process.GetNumThreads()) if process.GetThreadAtIndex(i).GetStopReason() == lldb.eStopReasonBreakpoint), None)
+            threads = [process.GetThreadAtIndex(i) for i in range(process.GetNumThreads())]
+            stops = [(thread, thread.GetStopReason()) for thread in threads]
+            thread = next((thread for thread, reason in stops if reason == lldb.eStopReasonBreakpoint), None)
             if thread is None:
-                resume()
+                fork = next(((thread, forks[reason]) for thread, reason in stops if reason in forks), None)
+                if fork is not None:
+                    # LLDB detaches the child before resuming the parent. A competing continue takes the remote lock.
+                    stop = process.GetStopID()
+                    if stop != last_fork:
+                        owner, reason = fork
+                        emit(event="fork", reason=reason, tid=owner.GetThreadID())
+                        last_fork = stop
+                # Only continue a real SIGTRAP stop here. LLDB drives its internal stops itself.
+                trapped = any(reason == lldb.eStopReasonSignal and owner.GetStopReasonDataAtIndex(0) == signal.SIGTRAP
+                              for owner, reason in stops)
+                if fork is None and trapped and process.GetState() == lldb.eStateStopped:
+                    resume()
+                time.sleep(0.01)
                 continue
             frame = thread.GetFrameAtIndex(0)
             if cfg.get("throw"):
@@ -441,17 +465,19 @@ def run(path):
                 result = "hit"
                 break
             resume()
-        if os.path.exists(cfg["finish"]):
-            finished = finished or time.time()
-            if time.time() - finished > cfg["grace"]:
-                result = "never_hit"
-                break
         time.sleep(0.05)
-    for b in marks:
-        target.BreakpointDelete(b.GetID())
-    if process.GetState() == lldb.eStateStopped:
-        resume()
-    process.Detach()
+    state = process.GetState()
+    if state not in (lldb.eStateExited, lldb.eStateCrashed, lldb.eStateDetached):
+        emit(event="detaching", state=lldb.SBDebugger.StateAsCString(state))
+        if state != lldb.eStateStopped:
+            error = process.Stop()
+            if error.Fail():
+                return emit(event="failed", error="stop for detach: %s" % error.GetCString())
+        for b in marks:
+            target.BreakpointDelete(b.GetID())
+        error = process.Detach(False)
+        if error.Fail():
+            return emit(event="failed", error="detach: %s" % error.GetCString())
     emit(event="done", result=result, strays=strays, seconds=round(time.time() - started, 2))
     # The process is free; tearing down the loaded debug info of a very large binary would only make the caller wait.
     os._exit(0)
