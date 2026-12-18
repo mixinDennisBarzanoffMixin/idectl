@@ -30,8 +30,10 @@ export async function dispatch(opts: Options) {
     const shell = point.endsWith(".sh") || (!path.extname(point) && point &&
       /^#![^\n]*[ /](?:ba)?sh(?:\s|$)/.test(fs.readFileSync(path.resolve(root, point), "utf8").slice(0, 256)))
     const node = script && !opts.cdp && (await import("./catch-node")).owners(point)
+    const python = point.endsWith(".py") && cfg.python && path.resolve(root, point).startsWith(`${path.resolve(root, cfg.python.root)}${path.sep}`)
     const kind = shell ? "shell"
-      : point.endsWith(".py") || opts.throw && explicit === "python" ? "python"
+      : point.endsWith(".py") && !python ? "host-python"
+      : python || opts.throw && explicit === "python" ? "python"
       : (script || opts.throw) && !opts.cdp && (explicit && cfg.node[explicit] || node && node.length) ? "node"
       : script || opts.throw && (!explicit || opts.cdp) ? "web" : "rust"
     const service = kind === "node" ? explicit && cfg.node[explicit] ? explicit : node && node.length === 1 ? node[0].id : undefined
@@ -45,6 +47,7 @@ export async function dispatch(opts: Options) {
   const runs = [...groups.values()].map((group) => async (trigger?: Trigger) => {
     const args = { ...opts, specs: group.specs, service: group.service, trigger }
     if (group.kind === "shell") return (await import("./catch-shell")).shell(args)
+    if (group.kind === "host-python") return (await import("./catch-host-py")).host(args)
     if (group.kind === "python") {
       const py = await import("./catch-py")
       return py.report(await py.run(args))
