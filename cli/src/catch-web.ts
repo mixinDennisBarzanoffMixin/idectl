@@ -238,7 +238,7 @@ async function read(link: Link, params: { callFrames: Frame[] }, opts: WebOption
     const raw = link.urls.get(frame.location.scriptId) || frame.url
     const url = raw ? new URL(raw).pathname : "(evaluated code)"
     // A pod's checkout is /workspace: name its files as the checkout does.
-    const inside = url.startsWith("/workspace/") ? url.slice("/workspace/".length) : undefined
+    const inside = url.startsWith("/workspace/") ? url.slice("/workspace/".length) : raw?.startsWith("file:") && url.startsWith(`${root}/`) ? path.relative(root, decodeURIComponent(url)) : undefined
     const got = await maps(frame.location.scriptId)
     const at = got && original(got.rows, frame.location.lineNumber, frame.location.columnNumber)
     // A source inside the checkout is named by its path there; otherwise by the URL the page served it at.

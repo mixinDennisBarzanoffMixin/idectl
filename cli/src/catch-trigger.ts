@@ -9,8 +9,8 @@ export function spawn(cmd: string[], env: Record<string, string>, live = false) 
   // Keep the command's argv when using Bash to trace a directly invoked POSIX script.
   const file = path.resolve(root, argv[0])
   const script = env.BASH_ENV && fs.existsSync(file) && fs.statSync(file).isFile() &&
-    /^#![^\n]*\/sh(?:\s|$)/.test(fs.readFileSync(file, "utf8").slice(0, 256))
-  const child = Bun.spawn(script ? ["bash", "--", ...argv] : argv, { cwd: root, stdin: "ignore", stdout: "pipe", stderr: "pipe", env: { ...process.env, ...env } })
+    /^#![ \t]*(?:[^\s]+\/sh|\/usr\/bin\/env[ \t]+sh)(?:[ \t]+([^\r\n]+))?\r?\n/.exec(fs.readFileSync(file, "utf8").slice(0, 256))
+  const child = Bun.spawn(script ? ["bash", ...script.slice(1).filter(Boolean).map((arg) => arg.trim()), "--", ...argv] : argv, { cwd: root, stdin: "ignore", stdout: "pipe", stderr: "pipe", env: { ...process.env, ...env } })
   const output = { text: "" }
   const keep = async (stream: ReadableStream<Uint8Array>) => {
     const decoder = new TextDecoder()

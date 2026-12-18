@@ -30,4 +30,4 @@ __idectl_shell_catch() {
 }
 
 set -o functrace
-trap '__idectl_shell_catch "${BASH_SOURCE[0]}" "$LINENO" "$BASH_COMMAND" "$?" "$@"' DEBUG
+trap '__idectl_shell_catch "${BASH_SOURCE[0]-}" "$LINENO" "$BASH_COMMAND" "$?" "$@"' DEBUG
