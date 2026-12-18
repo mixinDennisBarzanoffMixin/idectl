@@ -327,10 +327,13 @@ export async function run(opts: Options) {
   const id = crypto.randomUUID().slice(0, 8)
   const config = path.join(dir, `${id}.json`)
   const finish = path.join(dir, `${id}.finish`)
+  const deps = `${target.built}.d`
+  const canonical = fs.existsSync(deps) && fs.readFileSync(deps, "utf8").replaceAll("\\ ", " ").includes(`${root}/`)
   const settings = [
     "settings set symbols.enable-lldb-index-cache true",
     "settings set target.preload-symbols false",
-    `settings set target.source-map /workspace ${root}`,
+    // LLDB reverses this mapping during breakpoint lookup. Canonical source paths already match.
+    ...(canonical ? [] : [`settings set target.source-map /workspace ${root}`]),
     // Keep the CLI's event thread out of Python formatters while catch reads a stop.
     "settings set frame-format ${function.name}",
     "settings set thread-format ${thread.id}",
