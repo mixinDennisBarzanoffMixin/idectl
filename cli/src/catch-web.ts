@@ -20,6 +20,7 @@ type Prop = { name: string; value?: Remote; enumerable?: boolean }
 type Row = { name: string; type: string; value: string }
 type Frame = { callFrameId: string; functionName: string; url: string; location: { scriptId: string; lineNumber: number; columnNumber: number }; scopeChain: { type: string; object: Remote }[] }
 type Hit = { error?: string; function: string; stack: string[]; locals: Row[]; more: number; exprs: { expr: string; value: string }[]; line: number; text: string }
+type Mapped = { map: SourceMap; at: URL }
 
 export class Refusal extends Error {
   constructor(readonly kind: string, message: string) {
@@ -230,12 +231,15 @@ function which(map: SourceMap, at: URL, file: string) {
 }
 
 /** The source maps of the scripts a stack passes through; the wanted script's own entry is already known. */
-function mapper(link: Link, known: Map<string, { scriptId: string; url: string; sourceMapURL?: string }>) {
+function mapper(link: Link, known: Map<string, { scriptId: string; url: string; sourceMapURL?: string }>, points: Point[]) {
   const made = new Map<string, Promise<{ map: SourceMap; at: URL; rows: ReturnType<typeof decode> } | undefined>>()
   return (scriptId: string) => {
     const have = made.get(scriptId)
     if (have) return have
-    const next = load(link, known.get(scriptId) ?? { scriptId, url: link.urls.get(scriptId) ?? "" }).then((got) => (got ? { ...got, rows: decode(got.map) } : undefined), () => undefined)
+    const url = link.urls.get(scriptId) ?? ""
+    const bundle = points.find((point) => point.bundle && point.pattern.test(url))?.bundle
+    const mapped = bundle ? Promise.resolve(bundle) : load(link, known.get(scriptId) ?? { scriptId, url })
+    const next = mapped.then((got) => (got ? { ...got, rows: decode(got.map) } : undefined), () => undefined)
     made.set(scriptId, next)
     return next
   }
@@ -248,7 +252,7 @@ async function read(link: Link, params: { callFrames: Frame[] }, opts: WebOption
   const where = async (frame: Frame) => {
     // Code the page evaluated from outside (a console, a test driver) has no URL.
     const raw = link.urls.get(frame.location.scriptId) || frame.url
-    const url = raw ? new URL(raw).pathname : "(evaluated code)"
+    const url = raw && URL.canParse(raw) ? new URL(raw).pathname : raw || "(evaluated code)"
     // A pod's checkout is /workspace: name its files as the checkout does.
     const inside = url.startsWith("/workspace/") ? url.slice("/workspace/".length) : raw?.startsWith("file:") && url.startsWith(`${root}/`) ? path.relative(root, decodeURIComponent(url)) : undefined
     const got = await maps(frame.location.scriptId)
@@ -267,7 +271,7 @@ async function read(link: Link, params: { callFrames: Frame[] }, opts: WebOption
     // Node runs TypeScript by blanking its types, so a script without a map still has its source's own lines.
     const line = at ? at.line : opts.plain ? frame.location.lineNumber + 1 : undefined
     const source = at && got ? got.map.sourcesContent?.[at.source] : inside && opts.plain ? fs.readFileSync(path.join(root, inside), "utf8") : undefined
-    return { text: `${name(frame)}  ${inside ?? own ?? url}:${line ?? `${frame.location.lineNumber + 1} (generated)`}`, line, source }
+    return { text: `${name(frame)}  ${own ?? inside ?? url}:${line ?? `${frame.location.lineNumber + 1} (generated)`}`, line, source }
   }
   const frames = await Promise.all(params.callFrames.slice(0, 8).map(where))
   const scopes = top.scopeChain.filter((row) => ["local", "block", "catch", "closure", "with", "nestedLexical"].includes(row.type) && row.object.objectId).slice(0, 4)
@@ -312,9 +316,9 @@ export async function run(opts: WebOptions) {
 }
 
 type Target = { links: Link[]; env: Record<string, string>; label: string }
-type Point = { file: string; line: number; pattern: RegExp }
+type Point = { file: string; line: number; pattern: RegExp; bundle?: Mapped }
 
-export async function session(target: Target & { pattern: RegExp }, opts: WebOptions, point: { file: string; line: number }, clock: number) {
+export async function session(target: Target & { pattern: RegExp }, opts: WebOptions, point: Omit<Point, "pattern">, clock: number) {
   return (await sessions(target, opts, [{ ...point, pattern: target.pattern }], clock))[0]
 }
 
@@ -325,7 +329,7 @@ export async function sessions(target: Target, opts: WebOptions, points: Point[]
     point, hit: undefined as Hit | undefined, strays: 0, ids: [] as { link: Link; id: string }[],
     landed: 0, trail: [] as string[], output: "",
   }))
-  const maps = new Map(target.links.map((link) => [link, mapper(link, new Map(link.early.filter((row) => row.method === "Debugger.scriptParsed").map((row) => [row.params.scriptId as string, row.params])))]))
+  const maps = new Map(target.links.map((link) => [link, mapper(link, new Map(link.early.filter((row) => row.method === "Debugger.scriptParsed").map((row) => [row.params.scriptId as string, row.params])), points)]))
   const arm = async (link: Link, state: typeof marks[number]) => {
     if (opts.throw) {
       await link.send("Debugger.setPauseOnExceptions", { state: "uncaught" })
@@ -334,16 +338,16 @@ export async function sessions(target: Target, opts: WebOptions, points: Point[]
     const point = state.point
     const pattern = point.pattern
     const parsed = link.early.filter((row) => row.method === "Debugger.scriptParsed" && pattern.test(row.params.url))
-    if (!parsed.length) throw new Refusal("not loaded", `${path.relative(root, point.file)} is not loaded in ${link.label} (looked for ${opts.script || opts.plain ? pattern.source : served(point.file)}): ${opts.plain ? "the process has not imported it yet" : "open the screen that uses it"}, then catch again`)
-    const script = parsed[parsed.length - 1].params as { scriptId: string; url: string; sourceMapURL?: string }
-    const loaded = await load(link, script)
-    if (!loaded && !opts.plain) throw new Refusal("no source map", `${script.url} carries no source map, so ${point.line} cannot be mapped to the code the page runs`)
+    if (!parsed.length && !point.bundle) throw new Refusal("not loaded", `${path.relative(root, point.file)} is not loaded in ${link.label} (looked for ${opts.script || opts.plain ? pattern.source : served(point.file)}): ${opts.plain ? "the process has not imported it yet" : "open the screen that uses it"}, then catch again`)
+    const script = parsed.at(-1)?.params as { scriptId: string; url: string; sourceMapURL?: string } | undefined
+    const loaded = point.bundle ?? (script && await load(link, script))
+    if (!loaded && !opts.plain) throw new Refusal("no source map", `${script?.url} carries no source map, so ${point.line} cannot be mapped to the code the page runs`)
     const spot = loaded ? generated(loaded.map, Math.max(0, which(loaded.map, loaded.at, point.file)), point.line) : { line: point.line - 1, column: 0, source: point.line }
     if (!spot) throw new Refusal("no code", `no code at ${path.relative(root, point.file)}:${point.line} or after it in the page's ${path.basename(point.file)}`)
     state.landed = spot.source
     const set = (await link.send("Debugger.setBreakpointByUrl", { urlRegex: pattern.source, lineNumber: spot.line, columnNumber: spot.column, ...(opts.when && { condition: opts.when, options: { condition: opts.when } }) })) as { breakpointId: string; locations: unknown[] }
     state.ids.push({ link, id: set.breakpointId })
-    if (!set.locations.length) throw new Refusal("no code", `the debugger of ${link.label} found no code at ${path.relative(root, point.file)}:${point.line}`)
+    if (!set.locations.length && (script || !point.bundle)) throw new Refusal("no code", `the debugger of ${link.label} found no code at ${path.relative(root, point.file)}:${point.line}`)
     if (process.env.IDECTL_TRACE) log(`generated ${spot.line}:${spot.column}; locations ${JSON.stringify(set.locations)}`)
     log(`breakpoint on source line ${spot.source}${spot.source === point.line ? "" : ` (the first line with code after ${point.line})`}`)
   }
