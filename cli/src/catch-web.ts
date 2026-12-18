@@ -18,7 +18,10 @@ export type Link = { urls: Map<string, string>; send(method: string, params?: ob
 type Remote = { type: string; subtype?: string; className?: string; value?: unknown; unserializableValue?: string; description?: string; objectId?: string }
 type Prop = { name: string; value?: Remote; enumerable?: boolean }
 type Row = { name: string; type: string; value: string }
-type Frame = { callFrameId: string; functionName: string; url: string; location: { scriptId: string; lineNumber: number; columnNumber: number }; scopeChain: { type: string; object: Remote }[] }
+type Location = { scriptId: string; lineNumber: number; columnNumber: number }
+type Script = { scriptId: string; url: string; sourceMapURL?: string }
+type Frame = { callFrameId: string; functionName: string; url: string; location: Location; scopeChain: { type: string; object: Remote }[] }
+type Pause = { callFrames: Frame[]; hitBreakpoints?: string[]; data?: { breakpointId?: string; description?: string }; reason?: string }
 type Hit = { error?: string; function: string; stack: string[]; locals: Row[]; more: number; exprs: { expr: string; value: string }[]; line: number; text: string }
 
 export class Refusal extends Error {
@@ -27,7 +30,13 @@ export class Refusal extends Error {
   }
 }
 
-export type WebOptions = { plain?: boolean; service?: string; throw?: boolean; specs: string[]; exprs: string[]; match?: string; cdp?: string; target?: string; script?: string; when?: string; timeout: number; depth: number; cmd: string[]; trigger?: Trigger }
+class ProtocolError extends Error {
+  constructor(readonly code: number, message: string) {
+    super(message)
+  }
+}
+
+export type WebOptions = { plain?: boolean; wait?: boolean; service?: string; throw?: boolean; specs: string[]; exprs: string[]; match?: string; cdp?: string; target?: string; script?: string; when?: string; timeout: number; depth: number; cmd: string[]; trigger?: Trigger }
 
 const secret = /(token|password|passwd|credential|cookie|secret|api[-_]?key|session[-_]?id|authorization|bearer)/i
 const credential = /(eyJ[\w-]{10,}\.[\w-]{10,}\.[\w-]*|\bBearer\s+\S{8,}|[A-Za-z0-9+/_=]{40,})/
@@ -141,12 +150,17 @@ export async function open(url: string, label: string, scripts: RegExp): Promise
   const urls = new Map<string, string>()
   const pending = new Map<number, { ok: (value: any) => void; fail: (err: Error) => void }>()
   const next = { id: 0 }
+  ws.onclose = () => {
+    const error = new Error(`inspector at ${label} closed`)
+    for (const wait of pending.values()) wait.fail(error)
+    pending.clear()
+  }
   ws.onmessage = (message) => {
     const row = JSON.parse(String(message.data))
     if (row.id !== undefined) {
       const wait = pending.get(row.id)
       pending.delete(row.id)
-      return row.error ? wait?.fail(new Error(row.error.message)) : wait?.ok(row.result)
+      return row.error ? wait?.fail(new ProtocolError(row.error.code, row.error.message)) : wait?.ok(row.result)
     }
     if (row.method === "Debugger.scriptParsed") {
       if (row.params.url.startsWith("/")) row.params.url = `file://${row.params.url}`
@@ -156,11 +170,9 @@ export async function open(url: string, label: string, scripts: RegExp): Promise
     if (listeners.length) listeners.forEach((fn) => fn(row))
     else early.push(row)
   }
-  // A process that exits while the catch is finishing closes the socket: answer what is still waiting, or the catch ends silently.
-  ws.onclose = () => pending.forEach((wait) => wait.fail(new Error(`${label}: the inspector closed`)))
   const send = (method: string, params: object = {}) =>
     new Promise<any>((ok, fail) => {
-      if (ws.readyState !== WebSocket.OPEN) return fail(new Error(`${label}: the inspector closed`))
+      if (ws.readyState !== WebSocket.OPEN) return fail(new Error(`inspector at ${label} closed`))
       const id = ++next.id
       pending.set(id, { ok, fail })
       ws.send(JSON.stringify({ id, method, params }))
@@ -201,7 +213,7 @@ const kind = (item: Remote) => item.subtype || item.className || item.type
 const clean = (text: string) => (credential.test(text) ? hidden : text)
 
 /** A script's source map: inline in the module (Vite), or the file or URL the script names (a bundle's linked map). */
-async function load(link: Link, script: { scriptId: string; url: string; sourceMapURL?: string }) {
+async function load(link: Link, script: Script) {
   const named = script.sourceMapURL
   const base = script.url || "file:///"
   const text = !named || named.startsWith("data:")
@@ -233,7 +245,7 @@ function which(map: SourceMap, at: URL, file: string) {
 }
 
 /** The source maps of the scripts a stack passes through; the wanted script's own entry is already known. */
-function mapper(link: Link, known: Map<string, { scriptId: string; url: string; sourceMapURL?: string }>) {
+function mapper(link: Link, known: Map<string, Script>) {
   const made = new Map<string, Promise<{ map: SourceMap; at: URL; rows: ReturnType<typeof decode> } | undefined>>()
   return (scriptId: string) => {
     const have = made.get(scriptId)
@@ -298,6 +310,7 @@ export async function run(opts: WebOptions) {
   })
   const endpoint = opts.cdp && new URL(opts.cdp)
   const plain = Boolean(endpoint && (/^wss?:$/.test(endpoint.protocol) || endpoint.pathname.length > 1 || opts.script?.includes("file:")))
+  if (opts.wait && !plain) throw new Error("--wait requires a direct inspector URL")
   const marks = (opts.throw ? [{ file: root, line: 0 }] : points).map((point) => ({
     ...point,
     pattern: opts.throw ? /^$/ : opts.script ? new RegExp(opts.script)
@@ -328,48 +341,117 @@ export async function sessions(target: Target, opts: WebOptions, points: Point[]
     point, hit: undefined as Hit | undefined, strays: 0, ids: [] as { link: Link; id: string }[],
     landed: 0, trail: [] as string[], output: "",
   }))
-  const maps = new Map(target.links.map((link) => [link, mapper(link, new Map(link.early.filter((row) => row.method === "Debugger.scriptParsed").map((row) => [row.params.scriptId as string, row.params])))]))
-  const arm = async (link: Link, state: typeof marks[number]) => {
-    if (opts.throw) {
-      await link.send("Debugger.setPauseOnExceptions", { state: "uncaught" })
-      return
-    }
+  const scripts = new Map(target.links.map((link) => [link, new Map<string, Script>(link.early.filter((event) => event.method === "Debugger.scriptParsed").map((event) => [event.params.scriptId, event.params]))]))
+  const maps = new Map(target.links.map((link) => [link, mapper(link, scripts.get(link)!)]))
+  type Mark = typeof marks[number]
+  type Entry = { id: string; marks: Mark[] }
+  const entries = new Map(target.links.map((link) => [link, new Map<string, Promise<Entry>>()]))
+  const arm = async (link: Link, state: Mark, script: Script, entry = false) => {
     const point = state.point
-    const pattern = point.pattern
-    const parsed = link.early.filter((row) => row.method === "Debugger.scriptParsed" && pattern.test(row.params.url))
-    if (!parsed.length) throw new Refusal("not loaded", `${path.relative(root, point.file)} is not loaded in ${link.label} (looked for ${opts.script || opts.plain ? pattern.source : served(point.file)}): ${opts.plain ? "the process has not imported it yet" : "open the screen that uses it"}, then catch again`)
-    const script = parsed[parsed.length - 1].params as { scriptId: string; url: string; sourceMapURL?: string }
     const loaded = await load(link, script)
     if (!loaded && !opts.plain) throw new Refusal("no source map", `${script.url} carries no source map, so ${point.line} cannot be mapped to the code the page runs`)
     const spot = loaded ? generated(loaded.map, Math.max(0, which(loaded.map, loaded.at, point.file)), point.line) : { line: point.line - 1, column: 0, source: point.line }
     if (!spot) throw new Refusal("no code", `no code at ${path.relative(root, point.file)}:${point.line} or after it in the page's ${path.basename(point.file)}`)
     state.landed = spot.source
-    const set = (await link.send("Debugger.setBreakpointByUrl", { urlRegex: pattern.source, lineNumber: spot.line, columnNumber: spot.column, ...(opts.when && { condition: opts.when, options: { condition: opts.when } }) })) as { breakpointId: string; locations: unknown[] }
+    const position = { lineNumber: spot.line, columnNumber: spot.column }
+    const condition = opts.when && { condition: opts.when, options: { condition: opts.when } }
+    const set = entry
+      ? await link.send("Debugger.setBreakpoint", { location: { scriptId: script.scriptId, ...position }, ...condition })
+      : await link.send("Debugger.setBreakpointByUrl", { urlRegex: point.pattern.source, ...position, ...condition })
+    const locations: Location[] = entry ? [set.actualLocation] : set.locations
     state.ids.push({ link, id: set.breakpointId })
-    if (!set.locations.length) throw new Refusal("no code", `the debugger of ${link.label} found no code at ${path.relative(root, point.file)}:${point.line}`)
-    if (process.env.IDECTL_TRACE) log(`generated ${spot.line}:${spot.column}; locations ${JSON.stringify(set.locations)}`)
+    if (!locations.length) throw new Refusal("no code", `the debugger of ${link.label} found no code at ${path.relative(root, point.file)}:${point.line}`)
+    if (process.env.IDECTL_TRACE) log(`generated ${spot.line}:${spot.column}; locations ${JSON.stringify(locations)}`)
     log(`breakpoint on source line ${spot.source}${spot.source === point.line ? "" : ` (the first line with code after ${point.line})`}`)
+    return locations
   }
+
+  async function queue(link: Link, state: Mark) {
+    if (opts.throw) {
+      await link.send("Debugger.setPauseOnExceptions", { state: "uncaught" })
+      return
+    }
+    const { pattern, file } = state.point
+    const parsed = link.early.findLast((event) => event.method === "Debugger.scriptParsed" && pattern.test(event.params.url))
+    if (parsed) {
+      await arm(link, state, parsed.params as Script)
+      return
+    }
+    if (!opts.wait) throw new Refusal("not loaded", `${path.relative(root, file)} is not loaded in ${link.label} (looked for ${opts.script || opts.plain ? pattern.source : served(file)}): ${opts.plain ? "use --wait for a process started with --inspect-wait" : "open the screen that uses it, then catch again"}`)
+    const queued = entries.get(link)!
+    if (!queued.has(pattern.source)) {
+      // Stop at module entry so the runtime's source map is available before its first statement.
+      const pending = link.send("Debugger.setBreakpointByUrl", { urlRegex: pattern.source, lineNumber: 0, columnNumber: 0 })
+        .then((set) => ({ id: String(set.breakpointId), marks: [] }))
+      queued.set(pattern.source, pending)
+      log(`pending entry breakpoint for ${path.relative(root, file)}`)
+    }
+    const start = await queued.get(pattern.source)!
+    start.marks.push(state)
+  }
+
+  function reached(params: Pause, id: string) {
+    return params.hitBreakpoints?.includes(id) || params.data?.breakpointId === id
+  }
+
+  async function armedAtEntry(link: Link, params: Pause) {
+    const stopped: Mark[] = []
+    const queued = entries.get(link)!
+    for (const [pattern, pending] of queued) {
+      const start = await pending
+      if (!reached(params, start.id)) continue
+      queued.delete(pattern)
+      await link.send("Debugger.removeBreakpoint", { breakpointId: start.id })
+      const { scriptId, lineNumber, columnNumber } = params.callFrames[0].location
+      const script = scripts.get(link)!.get(scriptId)
+      if (!script) throw new Error("the inspector did not name the paused script")
+      for (const mark of start.marks) {
+        const locations = await arm(link, mark, script, true)
+        if (locations.some((place) => place.scriptId === scriptId && place.lineNumber === lineNumber && place.columnNumber === columnNumber)) stopped.push(mark)
+      }
+    }
+    if (stopped.length && opts.when) {
+      const answer = await link.send("Debugger.evaluateOnCallFrame", { callFrameId: params.callFrames[0].callFrameId, expression: `Boolean(${opts.when})`, returnByValue: true })
+      if (answer.result?.value !== true) return []
+    }
+    return stopped
+  }
+
+  async function start(link: Link) {
+    try {
+      await link.send("Runtime.runIfWaitingForDebugger")
+    } catch (error) {
+      if (!(error instanceof ProtocolError) || error.code !== -32601) throw error
+      await link.send("Inspector.initialized")
+    }
+  }
+
+  let command: ReturnType<typeof spawn> | undefined
   try {
     log(`attached to ${target.label}`)
     const armed = await Promise.allSettled(marks.map(async (mark) => {
-      const workers = await Promise.allSettled(target.links.map((link) => arm(link, mark)))
+      const workers = await Promise.allSettled(target.links.map((link) => queue(link, mark)))
       if (workers.every((row) => row.status === "rejected")) throw workers[0].reason
     }))
     const failed = armed.find((row) => row.status === "rejected")
     if (failed) throw failed.reason
     if (opts.throw) log("stopping on the first uncaught exception")
+    const failure = Promise.withResolvers<Error>()
     const done = new Promise<void>((resolve) => {
       target.links.forEach((link) => link.on((event) => {
+        if (event.method === "Debugger.scriptParsed") scripts.get(link)!.set(event.params.scriptId, event.params)
         if (event.method !== "Debugger.paused") return
         marks.forEach((mark) => {
           mark.trail.push(`[+${round(Date.now() - clock)}] ${event.method}`)
           if (mark.trail.length > 8) mark.trail.shift()
         })
-        const params = event.params as { callFrames: Frame[]; hitBreakpoints?: string[]; data?: { breakpointId?: string; description?: string }; reason?: string }
+        const params = event.params as Pause
         const stopped = marks.filter((mark) => !mark.hit && (opts.throw ? /^(exception|promiserejection)$/i.test(String(params.reason)) :
-          mark.ids.some((row) => row.link === link && (params.hitBreakpoints?.includes(row.id) || params.data?.breakpointId === row.id))))
-        const reading = stopped.length ? read(link, params, opts, maps.get(link)!) : Promise.resolve(undefined)
+          mark.ids.some((row) => row.link === link && reached(params, row.id))))
+        const reading = (async () => {
+          if (opts.wait) stopped.push(...await armedAtEntry(link, params))
+          if (stopped.length) return read(link, params, opts, maps.get(link)!)
+        })()
         void reading.then(async (hit) => {
           if (hit && opts.match && !JSON.stringify([hit.locals, hit.exprs]).includes(opts.match)) {
             stopped.forEach((mark) => mark.strays++)
@@ -384,26 +466,43 @@ export async function sessions(target: Target, opts: WebOptions, points: Point[]
           if (marks.every((mark) => mark.hit)) resolve()
         }, async (err: unknown) => {
           log(`could not read the stop: ${err instanceof Error ? err.message : String(err)}`)
+          if (opts.wait) failure.resolve(err instanceof Error ? err : new Error(String(err)))
           await link.send("Debugger.resume").catch(() => undefined)
         }).catch(() => undefined)
       }))
     })
     log(`breakpoint armed; running: ${opts.cmd.join(" ")}`)
     const child = opts.trigger ? await opts.trigger(target.env) : spawn(opts.cmd, target.env)
+    command = child
+    if (opts.wait) void Promise.all(target.links.map(start)).catch((error: unknown) => {
+      failure.resolve(error instanceof Error ? error : new Error(String(error)))
+    })
     const all = await Promise.race([
+      failure.promise,
       done.then(() => "hit" as const),
       child.exited.then(() => Promise.race([done.then(() => "hit" as const), Bun.sleep(5000).then(() => "never" as const)])),
       Bun.sleep(opts.timeout * 1000).then(() => "timeout" as const),
     ])
+    if (all instanceof Error) throw all
     const took = await Promise.race([child.exited, Bun.sleep(all === "hit" ? 5_000 : 0).then(() => "running" as const)])
     if (took === "running") child.kill()
+    command = undefined
     return marks.map((state) => ({
       point: state.point, state: { ...state, output: child.output.text },
       outcome: state.hit ? "hit" as const : all, took, clock, link: target.label,
     }))
   } finally {
-    await Promise.all(marks.flatMap((mark) => mark.ids.map((row) => row.link.send("Debugger.removeBreakpoint", { breakpointId: row.id }).catch(() => undefined))))
-    await Promise.all(target.links.map((link) => link.send("Debugger.disable").catch(() => undefined)))
+    command?.kill()
+    const release = async () => {
+      await Promise.allSettled(target.links.flatMap((link) => [...entries.get(link)!.values()].map(async (pending) => {
+        const queued = await pending
+        await link.send("Debugger.removeBreakpoint", { breakpointId: queued.id })
+      })))
+      await Promise.allSettled(marks.flatMap((mark) => mark.ids.map((row) => row.link.send("Debugger.removeBreakpoint", { breakpointId: row.id }))))
+      await Promise.allSettled(target.links.map((link) => link.send("Debugger.disable")))
+    }
+    if (opts.wait) await Promise.race([release(), Bun.sleep(1000)])
+    else await release()
     target.links.forEach((link) => link.close())
   }
 }

@@ -67,3 +67,40 @@ test("a plain bun --inspect's address without its path says to pass the ws:// UR
   expect(text).toContain("ws://")
   expect(text).not.toContain("HIT")
 }, 15_000)
+
+test("--wait maps both entry and later source lines in a one-shot Bun script", async () => {
+  const file = path.join(state.dir, "waiting.ts")
+  fs.writeFileSync(file, "interface Input {\n  amount: number\n}\nconst input: Input = { amount: 41 }\nconst total = input.amount + 1\nconsole.log(total)\n")
+  const port = free()
+  const address = `ws://127.0.0.1:${port}/wait`
+  const waiting = Bun.spawn([process.execPath, `--inspect-wait=127.0.0.1:${port}/wait`, file], {
+    stdout: "pipe", stderr: "pipe",
+  })
+  state.procs.push(waiting)
+  const stderr = new Response(waiting.stderr).text()
+  const output = new Response(waiting.stdout).text()
+  const deadline = Date.now() + 5_000
+  while (true) {
+    try {
+      const response = await fetch(`http://127.0.0.1:${port}/json/version`, { signal: AbortSignal.timeout(200) })
+      if (response.ok) break
+    } catch (error) {
+      if (Date.now() >= deadline) throw error
+    }
+    if (Date.now() >= deadline) throw new Error("Waiting Bun inspector did not answer")
+    await Bun.sleep(50)
+  }
+  const cli = path.resolve(import.meta.dir, "../src/cli.ts")
+  const attempt = Bun.spawn([process.execPath, cli, "catch", `${file}:4`, `${file}:6`, "--cdp", address, "--wait",
+    "--expr", "typeof input === 'object' && input.amount === 41", "--timeout", "8", "--", "sleep", "1",
+  ], { cwd: example, stdout: "pipe", stderr: "pipe" })
+  const [text, diagnostics, code] = await Promise.all([
+    new Response(attempt.stdout).text(), new Response(attempt.stderr).text(), attempt.exited,
+  ])
+  expect(code, diagnostics + text).toBe(0)
+  expect(text).toMatch(/^HIT .*waiting\.ts:4\b/m)
+  expect(text).toMatch(/^HIT .*waiting\.ts:6\b/m)
+  expect(text).toContain("input.amount === 41 = true")
+  expect(await waiting.exited, await stderr).toBe(0)
+  expect((await output).trim()).toBe("42")
+}, 15_000)
