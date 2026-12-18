@@ -128,7 +128,8 @@ export async function run(opts: WebOptions) {
     if (!given) throw new Refusal("no inspector", `${item.workload}'s process ${row.pid} has no --inspect-port: it is not running the current build yet (bun run local:k8s:ready --json)`)
     return { pid: row.pid, port: Number(given) }
   })
-  const pattern = opts.throw ? /^$/ : new RegExp(`^(?:file://)?/workspace/${escape(path.relative(root, point.file))}$`)
+  // `--script` names the bundle a file is built into (a piece's dist/src/index.js), whose source map leads back to FILE.
+  const pattern = opts.throw ? /^$/ : opts.script ? new RegExp(opts.script) : new RegExp(`^(?:file://)?/workspace/${escape(path.relative(root, point.file))}$`)
   const fwd = await forward(at.name, [...new Set(ports.map((row) => row.port))])
   const label = `${item.id} in ${at.name}`
   try {

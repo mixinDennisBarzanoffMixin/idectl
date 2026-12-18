@@ -59,6 +59,10 @@ The page is held only while the values are read and is always let go, including 
 
 The `python` section names the service that starts the AI's sandboxes and where the SDK lives. A sandbox is a gVisor pod with no network and no debugger port, so `catch FILE.py:LINE [--expr E] [--match T] -- COMMAND` leaves an ask under `.veritly/ide/catch` that the runner (started with `"catch": true` by the local chart only, never by production values) passes to the next sandbox run; the sandbox traces only that file (`sys.settrace`, so other files cost nothing), reads the first frame on the line (locals, `--expr`, the stack, secrets redacted) and sends it back in the run's final frame, which the runner writes next to the ask. `--throw --service python` reads the frame an uncaught SDK or model error left. `COMMAND` makes the real python call, for example `bun packages/veritly-browser/mcp/outside.ts PROJECT --code '...'`. A sandbox that dies before it answers reports nothing.
 
+### Catch a piece or bundle with --script
+
+A Node service whose code runs from a bundle (the Activepieces pieces under `dist/src/index.js`) takes `--script REGEX` for the bundle's URL; its source map (`--sourcemap=linked`) leads back to FILE.
+
 ### Catch a Bun started on the host
 
 A Bun process started directly on the machine has no pod to find, so `--cdp` names its inspector. Bun lists no targets (its `/json/list` is empty) and, unless started with a path, picks a random socket path that it prints on stderr: pass that `ws://HOST:PORT/PATH` as `--cdp`, or start the process with `bun --inspect=127.0.0.1:PORT/PATH x.ts` and pass `--cdp http://127.0.0.1:PORT/PATH`. The file is matched by its own path, so `catch /abs/or/relative/x.ts:LINE --cdp ... -- COMMAND` needs no `--script`. The address of a plain `bun --inspect` without its path is refused with that explanation.
